@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Syntrix</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="icon.png" alt="" />
+        <span>Syntrix</span>
+      </div>
+      <nav id="profile-list" class="profile-list" aria-label="Syncs"></nav>
+      <button class="btn btn-primary new-sync" data-action="new">＋ New sync</button>
+      <div class="sidebar-foot">
+        <button class="link" data-action="prefs">Preferences</button>
+        <div id="unison-status" class="unison-status"></div>
+      </div>
+    </aside>
+    <main id="main" class="main"></main>
+  </div>
+
+  <dialog id="log-dialog" class="log-dialog">
+    <header>
+      <h3 id="log-title">Log</h3>
+      <button class="btn" data-action="close-log">Close</button>
+    </header>
+    <pre id="log-body" class="console"></pre>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>
