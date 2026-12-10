@@ -8,9 +8,11 @@
   --accent: #1f6fb5;
   --accent-strong: #185b95;
   --accent-soft: #e3eefa;
-  --ok: #1d8a4f;
-  --warn: #b7791f;
-  --bad: #c0392b;
+  --on-accent-bg: #1f6fb5;
+  --on-accent-bg-hover: #185b95;
+  --ok: #17703f;
+  --warn: #8a5a0f;
+  --bad: #a8322a;
   --idle: #9aa5b3;
   --console: #10161f;
   --console-text: #d4dde8;
@@ -28,6 +30,8 @@
     --accent: #4b9be0;
     --accent-strong: #6aaee8;
     --accent-soft: #1d3147;
+    --on-accent-bg: #2a6aa8;
+    --on-accent-bg-hover: #23598e;
     --ok: #3fbf78;
     --warn: #e0a640;
     --bad: #ec6b5e;
@@ -112,8 +116,8 @@ code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; 
 }
 .btn:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
 .btn:disabled { opacity: .5; cursor: default; }
-.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn-primary:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
+.btn-primary { background: var(--on-accent-bg); border-color: var(--on-accent-bg); color: #fff; }
+.btn-primary:hover { background: var(--on-accent-bg-hover); border-color: var(--on-accent-bg-hover); }
 .btn-danger { color: var(--bad); }
 .btn-sm { padding: 4px 10px; font-size: 12.5px; }
 .link { background: none; border: 0; color: var(--muted); font: inherit; text-align: left; padding: 4px 8px; cursor: pointer; border-radius: 6px; }
