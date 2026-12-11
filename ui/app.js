@@ -548,7 +548,85 @@ function reviewRowHtml(review, i) {
       ${c.conflict && c.reason ? `<span class="reason">${esc(c.reason)}</span>` : ""}
     </div>
     ${versionsHtml(c)}
+    ${metadataHtml(review, i)}
   </div>`;
+}
+
+// ---------- photo metadata (EXIF / XMP) ----------
+
+const IMAGE_EXT = /\.(jpe?g|jpe|heic|heif|avif|tiff?|png|webp|dng|cr2|nef|nrw|arw|srw|pef)$/i;
+const ABSENT = new Set(["", "deleted", "absent"]);
+const canCompareMetadata = (c) =>
+  IMAGE_EXT.test(c.path) && !ABSENT.has(c.first.detail) && !ABSENT.has(c.second.detail);
+
+const FIELD_NAMES = {
+  "dc:subject": "Keywords", "dc:title": "Title", "dc:description": "Caption", "dc:rights": "Copyright",
+  "dc:creator": "Creator", "xmp:Rating": "Rating", "xmp:Label": "Colour label", "xmp:CreatorTool": "Edited with",
+  "xmp:ModifyDate": "Modified", "xmp:MetadataDate": "Metadata changed", "xmp:CreateDate": "Created",
+  "photoshop:DateCreated": "Date created", "photoshop:City": "City", "photoshop:Country": "Country",
+  "lr:hierarchicalSubject": "Keyword hierarchy", "exif:GPSLatitude": "GPS latitude", "exif:GPSLongitude": "GPS longitude",
+  "tiff:Orientation": "Orientation", "crs:HasCrop": "Cropped", "crs:Exposure2012": "Exposure adjustment",
+  DateTimeOriginal: "Date taken", DateTimeDigitized: "Date digitised", DateTime: "Date modified",
+  Orientation: "Orientation", Make: "Camera make", Model: "Camera model", LensModel: "Lens",
+  Artist: "Artist", Copyright: "Copyright", ImageDescription: "Description", Software: "Software",
+  GPSLatitude: "GPS latitude", GPSLongitude: "GPS longitude", GPSAltitude: "GPS altitude",
+  OffsetTime: "Time zone", OffsetTimeOriginal: "Time zone (taken)", PixelXDimension: "Width", PixelYDimension: "Height"
+};
+
+function metadataHtml(review, i) {
+  const c = review.changes[i];
+  if (!canCompareMetadata(c)) return "";
+  const m = review.meta?.[i];
+  if (!m) {
+    const p = profileById(S.view.id);
+    const remote = [p?.root1, p?.root2].some((r) => r?.startsWith("ssh://"));
+    return `<div class="meta-action"><button type="button" class="btn btn-sm" data-action="compare-meta" data-i="${i}">Compare EXIF &amp; XMP</button>
+      <span class="muted small">Reads both copies${remote ? " (the remote one over SSH)" : ""} to show which photo tags differ.</span></div>`;
+  }
+  if (m.loading) return `<div class="meta-action"><span class="outcome running">Reading both copies…</span></div>`;
+  if (m.error) return `<div class="meta-result"><div class="msg error">${esc(m.error)}</div></div>`;
+
+  const r = m.result;
+  const side = (name, x) => x.error ? `<div class="msg error">${name} copy: ${esc(x.error)}</div>` : "";
+  const fetchErrors = side("First", r.first) + side("Second", r.second);
+  if (fetchErrors) return `<div class="meta-result">${fetchErrors}</div>`;
+  if (r.identical) return `<div class="meta-result"><p class="muted small">The two copies are byte-for-byte identical.</p></div>`;
+
+  const noExif = [["First", r.first], ["Second", r.second]].filter(([, x]) => x.exif_error)
+    .map(([n, x]) => `${n} copy: ${esc(x.exif_error)}`).join(" · ");
+  const val = (v) => v == null ? `<span class="muted">not set</span>` : esc(v);
+  const rows = r.differences.map((d) => {
+    const friendly = FIELD_NAMES[d.tag];
+    return `<tr><td><span class="src">${d.source}</span></td>
+      <td>${friendly ? `${esc(friendly)} <span class="muted small">${esc(d.tag)}</span>` : esc(d.tag)}</td>
+      <td>${val(d.first)}</td><td>${val(d.second)}</td></tr>`;
+  }).join("");
+  const same = `${plural(r.same_exif, "EXIF tag")} and ${plural(r.same_xmp, "XMP field")} are the same.`;
+  return `<div class="meta-result">
+    ${noExif ? `<p class="muted small">${noExif}</p>` : ""}
+    ${r.differences.length
+      ? `<table class="meta"><thead><tr><th></th><th>Field</th><th>First folder</th><th>Second folder</th></tr></thead><tbody>${rows}</tbody></table>
+         <p class="muted small">${plural(r.differences.length, "field")} differ. ${same}</p>`
+      : `<p class="small"><strong>No EXIF or XMP differences.</strong> <span class="muted">${same} The difference is in the image data or other embedded data.</span></p>`}
+  </div>`;
+}
+
+async function compareMetadata(i) {
+  const id = S.view.id;
+  const review = S.reviews.get(id);
+  review.meta ??= {};
+  review.meta[i] = { loading: true };
+  const rerender = () => {
+    const row = $(`#row-${i}`);
+    if (row && S.reviews.get(id) === review) row.outerHTML = reviewRowHtml(review, i);
+  };
+  rerender();
+  try {
+    review.meta[i] = { result: await invoke("compare_metadata", { id, path: review.changes[i].path }) };
+  } catch (e) {
+    review.meta[i] = { error: String(e) };
+  }
+  rerender();
 }
 
 function reviewListHtml(review) {
@@ -814,6 +892,7 @@ document.addEventListener("click", async (e) => {
       refreshReview();
       break;
     }
+    case "compare-meta": compareMetadata(Number(el.dataset.i)); break;
     case "bulk": {
       for (const i of visibleIndexes(review)) {
         review.choice[i] = el.dataset.dir === "suggested" ? review.changes[i].direction : el.dataset.dir;

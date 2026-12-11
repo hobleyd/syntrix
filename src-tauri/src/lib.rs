@@ -1,5 +1,6 @@
 pub mod config;
 pub mod lock;
+pub mod metadata;
 pub mod parse;
 pub mod paths;
 pub mod runner;
@@ -97,7 +98,10 @@ fn save_profile(mut profile: Profile) -> CmdResult<SaveResult> {
     }
     config::save(&cfg).map_err(err)?;
     let schedule_error = scheduler::sync_all(&cfg).err().map(|e| e.to_string());
-    Ok(SaveResult { profile, schedule_error })
+    Ok(SaveResult {
+        profile,
+        schedule_error,
+    })
 }
 
 #[tauri::command]
@@ -136,12 +140,23 @@ struct FinishedEvent<'a> {
 
 fn start_run(app: AppHandle, state: State<AppState>, id: String, mode: Mode) -> CmdResult<()> {
     let cfg = config::load().map_err(err)?;
-    let profile = cfg.profile(&id).cloned().ok_or("That sync no longer exists.")?;
+    let profile = cfg
+        .profile(&id)
+        .cloned()
+        .ok_or("That sync no longer exists.")?;
     let run_lock = lock::RunLock::acquire(&id).map_err(err)?;
     let handle = Arc::new(RunHandle::default());
-    state.running.lock().unwrap().insert(id.clone(), handle.clone());
+    state
+        .running
+        .lock()
+        .unwrap()
+        .insert(id.clone(), handle.clone());
     let preview = matches!(mode, Mode::Preview);
-    let trigger = if matches!(mode, Mode::Apply(_)) { Trigger::Reviewed } else { Trigger::Manual };
+    let trigger = if matches!(mode, Mode::Apply(_)) {
+        Trigger::Reviewed
+    } else {
+        Trigger::Manual
+    };
 
     std::thread::spawn(move || {
         let _lock = run_lock;
@@ -154,11 +169,21 @@ fn start_run(app: AppHandle, state: State<AppState>, id: String, mode: Mode) -> 
             |line| {
                 let _ = app.emit(
                     "sync-output",
-                    OutputEvent { profile_id: id.clone(), line: line.to_string() },
+                    OutputEvent {
+                        profile_id: id.clone(),
+                        line: line.to_string(),
+                    },
                 );
             },
             |event| {
-                let _ = app.emit("sync-event", RunEvent { profile_id: &id, preview, event });
+                let _ = app.emit(
+                    "sync-event",
+                    RunEvent {
+                        profile_id: &id,
+                        preview,
+                        event,
+                    },
+                );
             },
         );
         if preview {
@@ -168,7 +193,13 @@ fn start_run(app: AppHandle, state: State<AppState>, id: String, mode: Mode) -> 
         }
         app.state::<AppState>().running.lock().unwrap().remove(&id);
         drop(_lock);
-        let _ = app.emit("sync-finished", FinishedEvent { preview, record: &record });
+        let _ = app.emit(
+            "sync-finished",
+            FinishedEvent {
+                preview,
+                record: &record,
+            },
+        );
     });
     Ok(())
 }
@@ -193,12 +224,27 @@ fn apply_changes(
     id: String,
     choices: Vec<Choice>,
 ) -> CmdResult<()> {
-    let choices: Vec<Choice> =
-        choices.into_iter().filter(|c| c.direction != parse::Direction::Skip).collect();
+    let choices: Vec<Choice> = choices
+        .into_iter()
+        .filter(|c| c.direction != parse::Direction::Skip)
+        .collect();
     if choices.is_empty() {
         return Err("Nothing to apply: every change is set to Skip.".into());
     }
     start_run(app, state, id, Mode::Apply(choices))
+}
+
+/// Compares the photo metadata of both copies of `path` in a sync.
+#[tauri::command]
+async fn compare_metadata(id: String, path: String) -> CmdResult<metadata::Comparison> {
+    let cfg = config::load().map_err(err)?;
+    let profile = cfg
+        .profile(&id)
+        .cloned()
+        .ok_or("That sync no longer exists.")?;
+    tauri::async_runtime::spawn_blocking(move || metadata::compare(&profile, &path))
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -226,7 +272,12 @@ fn get_history(profile_id: Option<String>, limit: Option<usize>) -> Vec<RunRecor
 fn get_run(profile_id: String, started: String) -> CmdResult<RunRecord> {
     runner::load_history(Some(&profile_id), usize::MAX)
         .into_iter()
-        .find(|r| serde_json::to_value(r.started).ok().and_then(|v| v.as_str().map(String::from)) == Some(started.clone()))
+        .find(|r| {
+            serde_json::to_value(r.started)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                == Some(started.clone())
+        })
         .ok_or_else(|| "That run is no longer in the history.".to_string())
 }
 
@@ -251,7 +302,10 @@ fn open_data_folder() -> CmdResult<()> {
     } else {
         "xdg-open"
     };
-    unison::quiet_command(opener).arg(dir).spawn().map_err(err)?;
+    unison::quiet_command(opener)
+        .arg(dir)
+        .spawn()
+        .map_err(err)?;
     Ok(())
 }
 
@@ -324,6 +378,7 @@ pub fn run() {
             preview_profile,
             apply_changes,
             cancel_run,
+            compare_metadata,
             get_history,
             get_run,
             read_log,

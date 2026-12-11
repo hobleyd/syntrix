@@ -296,3 +296,14 @@ dl.facts dd { margin: 0; word-break: break-all; }
 .in-step .tick { width: 34px; height: 34px; border-radius: 50%; background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); display: grid; place-items: center; font-size: 18px; font-weight: 700; }
 .more { padding: 10px 12px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--border); }
 .log-dialog .changes { max-height: 52vh; overflow: auto; }
+
+/* Photo metadata comparison */
+.change .meta-action, .change .meta-result { grid-column: 2 / -1; margin-top: 6px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.change .meta-result { display: block; }
+.change .meta-result p { margin: 6px 0 0; }
+table.meta { font-size: 12px; background: var(--bg); border-radius: 6px; }
+table.meta th { font-size: 11px; padding: 6px 8px; }
+table.meta td { padding: 5px 8px; border-top: 1px solid var(--border); vertical-align: top; word-break: break-word; }
+table.meta td:nth-child(3), table.meta td:nth-child(4) { width: 34%; }
+table.meta td:first-child { width: 1%; white-space: nowrap; }
+table.meta .src { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; color: var(--muted); }

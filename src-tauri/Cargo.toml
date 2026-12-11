@@ -23,3 +23,5 @@ dirs = "6"
 uuid = { version = "1", features = ["v4"] }
 shell-words = "1"
 anyhow = "1"
+kamadak-exif = "0.6.2"
+quick-xml = "0.42.0"
