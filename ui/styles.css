@@ -307,6 +307,21 @@ table.meta td { padding: 5px 8px; border-top: 1px solid var(--border); vertical-
 table.meta td:nth-child(3), table.meta td:nth-child(4) { width: 34%; }
 table.meta td:first-child { width: 1%; white-space: nowrap; }
 table.meta .src { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; color: var(--muted); }
+.change .fold { all: unset; cursor: pointer; display: inline-grid; place-items: center; width: 18px; height: 18px;
+  align-self: center; border-radius: 4px; color: var(--muted); }
+.change .fold:hover { background: var(--accent-soft); color: var(--text); }
+.change .fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.change .fold svg { width: 14px; height: 14px; transition: transform .15s; }
+.change.collapsed .fold svg { transform: rotate(-90deg); }
+.change.collapsed .note, .change.collapsed .compare, .change.collapsed .diff-tags,
+.change.collapsed .meta-action, .change.collapsed .meta-result { display: none; }
+.change .note.ask { color: var(--warn); }
+.change .kw-pick { grid-column: 2 / -1; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+.change .kw-pick .seg button { display: inline-flex; gap: 6px; align-items: center; }
+.kw-words { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.kw-words span { font-size: 11.5px; font-weight: 500; padding: 0 7px; border-radius: 99px; background: var(--accent-soft); color: var(--text); }
+.seg button[aria-pressed="true"] .kw-words span { background: color-mix(in srgb, #fff 22%, transparent); color: #fff; }
+.change.collapsed .kw-pick { display: none; }
 .change .note { grid-column: 2 / -1; font-size: 12.5px; color: var(--ok); font-weight: 550; margin-top: 2px; }
 .change .compare .h .kept { color: var(--ok); font-weight: 700; }
 .change .compare .h .changes { color: var(--warn); font-weight: 700; }

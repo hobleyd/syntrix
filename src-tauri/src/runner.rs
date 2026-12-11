@@ -71,6 +71,9 @@ pub struct RunRecord {
 pub struct Choice {
     pub path: String,
     pub direction: Direction,
+    /// For photos: the keywords to give the kept copy before it is copied over.
+    #[serde(default)]
+    pub keywords: Option<Vec<String>>,
 }
 
 pub enum Mode {
@@ -289,18 +292,6 @@ pub fn run(
     let mut exit_code: Option<i32> = None;
     let mut fatal: Option<String> = None;
 
-    let runs = match (unison::resolve(cfg), invocations(profile, mode)) {
-        (None, _) => {
-            fatal = Some("Unison was not found. Install it, or set its location in Preferences.".into());
-            vec![]
-        }
-        (_, Err(e)) => {
-            fatal = Some(format!("Invalid settings: {e}"));
-            vec![]
-        }
-        (Some(binary), Ok(runs)) => runs.into_iter().map(|a| (binary.clone(), a)).collect(),
-    };
-
     raw(
         &format!(
             "▶ {} \"{}\" started {}",
@@ -315,6 +306,62 @@ pub fn run(
         ),
         &mut on_line,
     );
+
+    // Merged keywords are written into the kept copy first. If that fails, the
+    // path is left out: copying the unmerged version would lose keywords.
+    let merged_mode;
+    let mode = match mode {
+        Mode::Apply(choices) if choices.iter().any(|c| c.keywords.is_some()) => {
+            let mut kept = vec![];
+            for c in choices {
+                let Some(keywords) = &c.keywords else {
+                    kept.push(c.clone());
+                    continue;
+                };
+                let (root, side) = match c.direction {
+                    Direction::ToSecond => (profile.root1.as_str(), "first"),
+                    Direction::ToFirst => (profile.root2.as_str(), "second"),
+                    Direction::Skip => continue,
+                };
+                let message = match crate::metadata::set_copy_keywords(profile, root.trim(), &c.path, keywords) {
+                    Ok(()) => {
+                        kept.push(c.clone());
+                        Message {
+                            level: Level::Info,
+                            text: format!(
+                                "Set the keywords of {} in the {side} folder to {}.",
+                                c.path,
+                                keywords.join(", ")
+                            ),
+                        }
+                    }
+                    Err(e) => Message {
+                        level: Level::Warning,
+                        text: format!("Left {} alone: couldn't merge its keywords ({e:#}).", c.path),
+                    },
+                };
+                raw(&message.text, &mut on_line);
+                on_event(&Event::Message { message: message.clone() });
+                parser.messages.push(message);
+            }
+            merged_mode = Mode::Apply(kept);
+            &merged_mode
+        }
+        _ => mode,
+    };
+
+    let runs = match (unison::resolve(cfg), invocations(profile, mode)) {
+        (None, _) => {
+            fatal = Some("Unison was not found. Install it, or set its location in Preferences.".into());
+            vec![]
+        }
+        (_, Err(e)) => {
+            fatal = Some(format!("Invalid settings: {e}"));
+            vec![]
+        }
+        (Some(binary), Ok(runs)) => runs.into_iter().map(|a| (binary.clone(), a)).collect(),
+    };
+
 
     for (binary, args) in runs {
         if handle.is_cancelled() {

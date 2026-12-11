@@ -29,6 +29,17 @@ Bundle identifier: `au.com.sharpblue.syntrix`
 - **Date-only conflicts**: when both copies are identical apart from the modification time (and, for photos, the EXIF
   and XMP tags match), Syntrix suggests keeping the **older** date, assuming the newer one was changed by accident.
   Choices you make yourself are never overridden.
+- **Added keywords**: when a photo's two copies have the same image and one copy's keywords (XMP `dc:subject` and
+  IPTC Keywords) include all of the other's plus more, Syntrix suggests keeping that copy, since tags were added to it.
+  The row names the new keywords and any other fields of the overwritten copy that will be replaced or removed.
+- **Keywords changed on both sides**: when a photo's copies have the same image but each has keywords the other lacks
+  (say "Diane" on one and "Disey" on the other), the row asks which keywords to keep: the first folder's, the second
+  folder's, or both. With **Both**, Syntrix writes the combined keywords into the kept copy (XMP `dc:subject`, and IPTC
+  Keywords if the file has them; nothing else in the file changes) and then copies it over the other. JPEG only. If the
+  keywords can't be written, that photo is left alone and the run says why.
+- **Hide alike details**: the chevron on a change hides its details, and those of every other change decided the
+  same way: same suggestion rule, same choice, same kind of change on each side. Whatever differs stays open, so
+  what's left is what needs a look. Changing a hidden row's choice shows it again; "Show all details" undoes it all.
 - **Sync now** runs everything with the conflict rule, showing live progress: phase steps, each item's result
   (done, conflict left alone, failed and why) and warnings, not raw text. The raw Unison output is still one click away.
 - **History** of every run (manual, reviewed and scheduled) with the same per-item results and the full log.

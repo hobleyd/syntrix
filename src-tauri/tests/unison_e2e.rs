@@ -67,9 +67,9 @@ fn preview_then_apply() {
     assert_eq!(read(&b.join("new a.txt")), "<missing>");
 
     let choices = vec![
-        Choice { path: "conf.txt".into(), direction: Direction::ToFirst },
-        Choice { path: "mod.txt".into(), direction: Direction::ToFirst },
-        Choice { path: "new a.txt".into(), direction: Direction::ToSecond },
+        Choice { path: "conf.txt".into(), direction: Direction::ToFirst, keywords: None },
+        Choice { path: "mod.txt".into(), direction: Direction::ToFirst, keywords: None },
+        Choice { path: "new a.txt".into(), direction: Direction::ToSecond, keywords: None },
     ];
     let applied = run(&Mode::Apply(choices));
     assert_eq!(applied.status, RunStatus::Success, "{applied:#?}");

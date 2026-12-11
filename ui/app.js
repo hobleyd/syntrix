@@ -562,13 +562,61 @@ function visibleIndexes(review) {
     });
 }
 
-function reviewRowHtml(review, i) {
+const FOLD_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+
+/**
+ * What decides a row: the Syntrix rule behind its suggestion (if any), whether
+ * it's a conflict, the current choice, and the kind of change on each side.
+ * Rows with the same key read the same, so hiding the details of one hides
+ * them all. Changing a row's choice changes its key, which shows it again.
+ */
+function ruleKey(review, i) {
+  const c = review.changes[i];
+  const props = c.first.status === "props" || c.second.status === "props" ? propsWhat(c) : "";
+  return [review.rule[i] ?? "", review.kw[i] ?? "", c.conflict ? "conflict" : "", review.choice[i], kindOf(c),
+    c.first.status, c.second.status, props].join("|");
+}
+
+/** Rule key -> how many rows have it. */
+function ruleCounts(review) {
+  const counts = new Map();
+  review.changes.forEach((_, i) => {
+    const k = ruleKey(review, i);
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  });
+  return counts;
+}
+
+function collapsedInfoHtml(review, counts = ruleCounts(review)) {
+  let n = 0;
+  for (const k of review.collapsed) n += counts.get(k) ?? 0;
+  if (!n) return `<span id="collapsed-info"></span>`;
+  return `<span id="collapsed-info" class="small"><span class="muted">${plural(n, "change")} with details hidden.</span>
+    <button type="button" class="btn btn-sm" data-action="unfold-all">Show all details</button></span>`;
+}
+
+/** Re-renders the rows on screen whose rule key is one of `keys`. */
+function refreshRowsWithKeys(review, keys) {
+  const counts = ruleCounts(review);
+  document.querySelectorAll("#review-list .change[data-rule]").forEach((row) => {
+    if (keys.has(row.dataset.rule)) row.outerHTML = reviewRowHtml(review, Number(row.id.slice(4)), counts);
+  });
+  const info = $("#collapsed-info");
+  if (info) info.outerHTML = collapsedInfoHtml(review, counts);
+}
+
+function reviewRowHtml(review, i, counts = ruleCounts(review)) {
   const c = review.changes[i];
   const d = review.choice[i];
   const e = effect(c, d);
   const btn = (dir, label, title) =>
     `<button type="button" class="${dir === "skip" ? "skip" : ""}" data-action="choose" data-i="${i}" data-dir="${dir}" aria-pressed="${d === dir}" title="${esc(title)}">${label}</button>`;
-  return `<div class="change ${c.conflict ? "is-conflict" : ""}" id="row-${i}">
+  const key = ruleKey(review, i);
+  const hidden = review.collapsed.has(key);
+  const others = (counts.get(key) ?? 1) - 1;
+  const like = others ? ` of this and ${plural(others, "other change")} like it` : "";
+  const toggleTitle = `${hidden ? "Show" : "Hide"} the details${like}`;
+  return `<div class="change ${c.conflict ? "is-conflict" : ""} ${hidden ? "collapsed" : ""}" id="row-${i}" data-rule="${esc(key)}">
     <span class="icon">${ICONS[kindOf(c)]}</span>
     <span class="path" title="${esc(c.path)}">${pathHtml(c.path)}</span>
     <span class="seg" role="group" aria-label="What to do with ${esc(c.path)}">
@@ -577,11 +625,14 @@ function reviewRowHtml(review, i) {
       ${btn("to_first", "Keep second", effect(c, "to_first").text)}
     </span>
     <div class="what">
+      <button type="button" class="fold" data-action="fold" data-i="${i}" aria-expanded="${!hidden}" title="${esc(toggleTitle)}" aria-label="${esc(toggleTitle)}">${FOLD_ICON}</button>
       ${c.conflict ? `<span class="outcome conflict">Conflict</span>` : ""}
       <span class="effect ${e.destructive ? "destructive" : ""}">${esc(e.text)}</span>
       ${c.conflict && c.reason ? `<span class="reason">${esc(c.reason)}</span>` : ""}
+      ${hidden ? `<span class="muted small">Details hidden${others ? `, as for ${plural(others, "other change")} like it` : ""}</span>` : ""}
     </div>
-    ${review.notes?.[i] ? `<div class="note">${esc(review.notes[i])}</div>` : ""}
+    ${review.notes?.[i] ? `<div class="note ${review.rule[i] === "keyword-clash" && !keywordPick(review, i) ? "ask" : ""}">${esc(review.notes[i])}</div>` : ""}
+    ${keywordPickHtml(review, i)}
     ${versionsHtml(c, d)}
     ${metadataHtml(review, i)}
   </div>`;
@@ -637,8 +688,11 @@ function metadataHtml(review, i) {
       <td>${val(d.first)}</td><td>${val(d.second)}</td></tr>`;
   }).join("");
   const same = `${plural(r.same_exif, "EXIF tag")} and ${plural(r.same_xmp, "XMP field")} are the same.`;
+  const image = r.same_image === true ? "The image itself is identical: only the metadata differs."
+    : r.same_image === false ? "The image itself differs, not just the metadata." : "";
   return `<div class="meta-result">
     ${noExif ? `<p class="muted small">${noExif}</p>` : ""}
+    ${image ? `<p class="small">${image}</p>` : ""}
     ${r.differences.length
       ? `<table class="meta"><thead><tr><th></th><th>Field</th><th>First folder</th><th>Second folder</th></tr></thead><tbody>${rows}</tbody></table>
          <p class="muted small">${plural(r.differences.length, "field")} differ. ${same}</p>`
@@ -669,8 +723,98 @@ async function compareMetadata(i) {
   const id = S.view.id;
   const review = S.reviews.get(id);
   const m = await runMetadataCompare(id, review, i);
-  applyOlderDateRule(review, i, m);
+  applyPhotoRules(review, i, m);
   refreshReviewRow(id, review, i);
+}
+
+/** The suggestion rules that need a photo's metadata comparison. */
+function applyPhotoRules(review, i, m) {
+  applyOlderDateRule(review, i, m);
+  applyAddedKeywordsRule(review, i, m);
+  applyKeywordClashRule(review, i, m);
+}
+
+/** Both copies' keywords when each has some the other lacks and the image is the same; else null. */
+function keywordClash(c, m) {
+  const r = m?.result;
+  if (!c.conflict || !r || r.first.error || r.second.error) return null;
+  if (r.identical || r.same_image !== true) return null;
+  const a = r.first.keywords, b = r.second.keywords;
+  if (!a.some((k) => !b.includes(k)) || !b.some((k) => !a.includes(k))) return null;
+  return { first: a, second: b, both: [...a, ...b.filter((k) => !a.includes(k))] };
+}
+
+/**
+ * Rule: keywords were changed in both copies (each has some the other lacks).
+ * Nothing is picked for the user; the row offers first's, second's or both.
+ */
+function applyKeywordClashRule(review, i, m) {
+  if (!keywordClash(review.changes[i], m)) return;
+  review.rule[i] = "keyword-clash";
+  review.notes[i] = "Keywords were changed in both copies. Choose which keywords to keep.";
+}
+
+/** Which keyword option is in effect for row i: "first", "second", "both" or null. */
+function keywordPick(review, i) {
+  const d = review.choice[i];
+  if (d === "skip") return null;
+  if (review.kw[i] === "both") return "both";
+  return d === "to_second" ? "first" : "second";
+}
+
+function keywordPickHtml(review, i) {
+  const k = keywordClash(review.changes[i], review.meta[i]);
+  if (!k) return "";
+  const pick = keywordPick(review, i);
+  const list = (ws) => ws.map((w) => `<span>${esc(w)}</span>`).join("");
+  const btn = (key, label, words) =>
+    `<button type="button" data-action="kw" data-i="${i}" data-pick="${key}" aria-pressed="${pick === key}">
+      ${label} <span class="kw-words">${list(words)}</span></button>`;
+  const kept = review.choice[i] === "to_second" ? SIDE.first : SIDE.second;
+  const other = review.choice[i] === "to_second" ? SIDE.second : SIDE.first;
+  const result = pick === "both"
+    ? `The ${kept}'s copy gets the keywords ${k.both.map((w) => `"${w}"`).join(", ")}, then replaces the ${other}'s copy.`
+    : pick ? `The ${kept}'s copy, with its keywords, replaces the ${other}'s copy.`
+    : "Nothing happens to this photo until you choose.";
+  return `<div class="kw-pick">
+    <span class="muted small">Keywords to keep</span>
+    <span class="seg" role="group" aria-label="Keywords to keep for ${esc(review.changes[i].path)}">
+      ${btn("first", "First folder's", k.first)}
+      ${btn("second", "Second folder's", k.second)}
+      ${btn("both", "Both", k.both)}
+    </span>
+    <span class="muted small">${esc(result)}</span>
+  </div>`;
+}
+
+/**
+ * Rule: if a photo's two copies have the same image and one copy's keywords
+ * include all of the other's plus more, keep that copy: tags were added to it.
+ * Other metadata that differs goes with it; the note names those fields.
+ */
+function applyAddedKeywordsRule(review, i, m) {
+  const c = review.changes[i];
+  const r = m?.result;
+  if (!c.conflict || !r || r.first.error || r.second.error) return;
+  if (r.identical || r.same_image !== true) return;
+  const a = new Set(r.first.keywords), b = new Set(r.second.keywords);
+  const covers = (x, y) => x.size > y.size && [...y].every((k) => x.has(k));
+  let keep, lose, added;
+  if (covers(a, b)) [keep, lose, added] = ["first", "second", [...a].filter((k) => !b.has(k))];
+  else if (covers(b, a)) [keep, lose, added] = ["second", "first", [...b].filter((k) => !a.has(k))];
+  else return;
+  const dir = keep === "first" ? "to_second" : "to_first";
+  const quoted = added.map((k) => `"${k}"`).join(", ");
+  const others = [...new Set(r.differences
+    .filter((d) => d.tag !== "dc:subject" && d[lose] != null)
+    .map((d) => FIELD_NAMES[d.tag] || d.tag))];
+  let why = `Suggested: keep the ${SIDE[keep]}'s copy. The image is identical and it adds the ` +
+    `${added.length === 1 ? "keyword" : "keywords"} ${quoted}.`;
+  if (others.length) why += ` The ${SIDE[lose]}'s ${others.join(", ")} will be replaced or removed.`;
+  review.suggested[i] = dir;
+  review.notes[i] = why;
+  review.rule[i] = "added-keywords";
+  if (!review.touched[i]) review.choice[i] = dir;
 }
 
 /**
@@ -710,6 +854,7 @@ function applyOlderDateRule(review, i, m) {
   }
   review.suggested[i] = dir;
   review.notes[i] = why;
+  review.rule[i] = "older-date";
   if (!review.touched[i]) review.choice[i] = dir;
 }
 
@@ -728,7 +873,7 @@ async function autoResolveConflicts(id, review) {
       const i = queue.shift();
       if (review.meta[i]?.result) { review.auto.done++; continue; }   // already compared by hand
       const m = await runMetadataCompare(id, review, i);
-      applyOlderDateRule(review, i, m);
+      applyPhotoRules(review, i, m);
       review.auto.done++;
       refreshReviewRow(id, review, i);
       const el = $("#auto-progress");
@@ -749,7 +894,8 @@ function autoProgressHtml(review) {
 function reviewListHtml(review) {
   const idx = visibleIndexes(review);
   if (!idx.length) return `<div class="changes"><div class="more">Nothing matches.</div></div>`;
-  const rows = idx.slice(0, MAX_ROWS).map((i) => reviewRowHtml(review, i)).join("");
+  const counts = ruleCounts(review);
+  const rows = idx.slice(0, MAX_ROWS).map((i) => reviewRowHtml(review, i, counts)).join("");
   const more = idx.length > MAX_ROWS ? `<div class="more">Showing ${MAX_ROWS} of ${idx.length}. Search or filter to see the rest; hidden changes keep their current choice.</div>` : "";
   return `<div class="changes" id="review-list">${rows}${more}</div>`;
 }
@@ -809,6 +955,8 @@ function reviewHtml(p, review) {
       <button class="btn btn-sm" data-action="bulk" data-dir="to_second">Keep first for all</button>
       <button class="btn btn-sm" data-action="bulk" data-dir="skip">Skip all</button>
       <button class="btn btn-sm" data-action="bulk" data-dir="to_first">Keep second for all</button>
+      <span class="spacer"></span>
+      ${collapsedInfoHtml(review)}
     </div>
     ${reviewListHtml(review)}
     ${reviewFootHtml(review)}
@@ -827,6 +975,9 @@ function refreshReview(all = false) {
   // comparisons finish would swallow clicks (mousedown and mouseup must land
   // on the same element).
   const n = reviewCounts(review);
+  const info = $("#collapsed-info");
+  const infoHtml = collapsedInfoHtml(review);
+  if (info && info.outerHTML !== infoHtml) info.outerHTML = infoHtml;
   const applying = n.to_second + n.to_first;
   const plan = $("#review-plan");
   const html = reviewPlanHtml(n);
@@ -1030,6 +1181,35 @@ document.addEventListener("click", async (e) => {
       break;
     }
     case "compare-meta": compareMetadata(Number(el.dataset.i)); break;
+    case "kw": {
+      const i = Number(el.dataset.i);
+      const pick = el.dataset.pick;
+      if (pick === "both") {
+        review.kw[i] = "both";
+        // Merge into the copy already being kept; with nothing kept yet, the first folder's.
+        if (review.choice[i] === "skip") review.choice[i] = "to_second";
+      } else {
+        delete review.kw[i];
+        review.choice[i] = pick === "first" ? "to_second" : "to_first";
+      }
+      review.touched[i] = true;
+      $(`#row-${i}`).outerHTML = reviewRowHtml(review, i);
+      refreshReview();
+      break;
+    }
+    case "fold": {
+      const key = ruleKey(review, Number(el.dataset.i));
+      if (review.collapsed.has(key)) review.collapsed.delete(key);
+      else review.collapsed.add(key);
+      refreshRowsWithKeys(review, new Set([key]));
+      break;
+    }
+    case "unfold-all": {
+      const keys = new Set(review.collapsed);
+      review.collapsed.clear();
+      refreshRowsWithKeys(review, keys);
+      break;
+    }
     case "bulk": {
       for (const i of visibleIndexes(review)) {
         if (el.dataset.dir === "suggested") {
@@ -1054,7 +1234,11 @@ document.addEventListener("click", async (e) => {
         if (!ok) return;
       }
       const choices = review.changes
-        .map((c, i) => ({ path: c.path, direction: review.choice[i] }))
+        .map((c, i) => {
+          const choice = { path: c.path, direction: review.choice[i] };
+          if (keywordPick(review, i) === "both") choice.keywords = keywordClash(c, review.meta[i]).both;
+          return choice;
+        })
         .filter((c) => c.direction !== "skip");
       start(S.view.id, "apply_changes", { choices });
       break;
@@ -1176,6 +1360,9 @@ listen("sync-finished", async ({ payload }) => {
         suggested: record.changes.map((c) => c.direction),
         touched: {},   // rows the user chose by hand: never overridden
         notes: {},     // why Syntrix changed a row's suggestion
+        rule: {},      // which of Syntrix's rules made that suggestion
+        kw: {},        // "both": merge both copies' keywords into the kept copy
+        collapsed: new Set(),   // rule keys whose rows have their details hidden
         meta: {},
         messages: record.messages,
         error: record.status === "failed",
