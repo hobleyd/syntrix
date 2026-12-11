@@ -752,6 +752,45 @@ function applyKeywordClashRule(review, i, m) {
   if (!keywordClash(review.changes[i], m)) return;
   review.rule[i] = "keyword-clash";
   review.notes[i] = "Keywords were changed in both copies. Choose which keywords to keep.";
+  followKeywordDecision(review, i);   // compared after a matching choice was made
+}
+
+const keywordSetKey = (ws) => JSON.stringify([...ws].sort());
+
+/**
+ * The same discrepancy, whichever folder has which keywords: Diane vs Disey
+ * matches Disey vs Diane, but not Diane vs Disey, Bob.
+ */
+function clashSignature(k) {
+  return [keywordSetKey(k.first), keywordSetKey(k.second)].sort().join("|");
+}
+
+/** Sets row i's keyword option and the choice that goes with it. */
+function setKeywordPick(review, i, pick) {
+  if (pick === "both") {
+    review.kw[i] = "both";
+    // Merge into the copy already being kept; with nothing kept yet, the first folder's.
+    if (review.choice[i] === "skip") review.choice[i] = "to_second";
+  } else {
+    delete review.kw[i];
+    review.choice[i] = pick === "first" ? "to_second" : "to_first";
+  }
+  review.touched[i] = true;
+}
+
+/**
+ * Applies the keyword choice made on another row with the same discrepancy,
+ * unless this row's keywords were chosen by hand. Returns whether it changed.
+ */
+function followKeywordDecision(review, i) {
+  if (review.kwByHand[i]) return false;
+  const k = keywordClash(review.changes[i], review.meta[i]);
+  const d = k && review.kwDecisions.get(clashSignature(k));
+  if (!d) return false;
+  // A decision is "both" or the set of keywords kept, so it maps onto either folder.
+  setKeywordPick(review, i, d.keep === "both" ? "both" : keywordSetKey(k.first) === d.keep ? "first" : "second");
+  review.kwFrom[i] = d.from;
+  return true;
 }
 
 /** Which keyword option is in effect for row i: "first", "second", "both" or null. */
@@ -772,10 +811,12 @@ function keywordPickHtml(review, i) {
       ${label} <span class="kw-words">${list(words)}</span></button>`;
   const kept = review.choice[i] === "to_second" ? SIDE.first : SIDE.second;
   const other = review.choice[i] === "to_second" ? SIDE.second : SIDE.first;
-  const result = pick === "both"
+  const from = review.kwFrom[i] && !review.kwByHand[i]
+    ? `Same keyword difference as ${review.kwFrom[i]}, so your choice there applies here too. ` : "";
+  const result = from + (pick === "both"
     ? `The ${kept}'s copy gets the keywords ${k.both.map((w) => `"${w}"`).join(", ")}, then replaces the ${other}'s copy.`
     : pick ? `The ${kept}'s copy, with its keywords, replaces the ${other}'s copy.`
-    : "Nothing happens to this photo until you choose.";
+    : "Nothing happens to this photo until you choose.");
   return `<div class="kw-pick">
     <span class="muted small">Keywords to keep</span>
     <span class="seg" role="group" aria-label="Keywords to keep for ${esc(review.changes[i].path)}">
@@ -1184,16 +1225,25 @@ document.addEventListener("click", async (e) => {
     case "kw": {
       const i = Number(el.dataset.i);
       const pick = el.dataset.pick;
-      if (pick === "both") {
-        review.kw[i] = "both";
-        // Merge into the copy already being kept; with nothing kept yet, the first folder's.
-        if (review.choice[i] === "skip") review.choice[i] = "to_second";
-      } else {
-        delete review.kw[i];
-        review.choice[i] = pick === "first" ? "to_second" : "to_first";
+      const k = keywordClash(review.changes[i], review.meta[i]);
+      setKeywordPick(review, i, pick);
+      review.kwByHand[i] = true;
+      delete review.kwFrom[i];
+      // Every other photo with the same discrepancy follows this choice.
+      const sig = clashSignature(k);
+      review.kwDecisions.set(sig, { keep: pick === "both" ? "both" : keywordSetKey(k[pick]), from: review.changes[i].path });
+      const changed = [i];
+      review.changes.forEach((c, j) => {
+        if (j === i) return;
+        const kj = keywordClash(c, review.meta[j]);
+        if (kj && clashSignature(kj) === sig && followKeywordDecision(review, j)) changed.push(j);
+      });
+      const counts = ruleCounts(review);
+      for (const j of changed) {
+        const row = $(`#row-${j}`);
+        if (row) row.outerHTML = reviewRowHtml(review, j, counts);
       }
-      review.touched[i] = true;
-      $(`#row-${i}`).outerHTML = reviewRowHtml(review, i);
+      if (changed.length > 1) toast(`Applied to ${plural(changed.length - 1, "other photo")} with the same keyword difference.`);
       refreshReview();
       break;
     }
@@ -1362,6 +1412,9 @@ listen("sync-finished", async ({ payload }) => {
         notes: {},     // why Syntrix changed a row's suggestion
         rule: {},      // which of Syntrix's rules made that suggestion
         kw: {},        // "both": merge both copies' keywords into the kept copy
+        kwByHand: {},  // rows whose keyword option the user picked on that row
+        kwFrom: {},    // rows following another row's keyword choice: that row's path
+        kwDecisions: new Map(),   // clash signature -> { keep: "both" | keyword set, from: path }
         collapsed: new Set(),   // rule keys whose rows have their details hidden
         meta: {},
         messages: record.messages,

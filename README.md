@@ -37,6 +37,8 @@ Bundle identifier: `au.com.sharpblue.syntrix`
   folder's, or both. With **Both**, Syntrix writes the combined keywords into the kept copy (XMP `dc:subject`, and IPTC
   Keywords if the file has them; nothing else in the file changes) and then copies it over the other. JPEG only. If the
   keywords can't be written, that photo is left alone and the run says why.
+  A choice applies to every other photo with the same keyword difference (either way round: Diane/Disey matches
+  Disey/Diane), including photos compared later. Photos whose keywords you picked on their own row keep that choice.
 - **Hide alike details**: the chevron on a change hides its details, and those of every other change decided the
   same way: same suggestion rule, same choice, same kind of change on each side. Whatever differs stays open, so
   what's left is what needs a look. Changing a hidden row's choice shows it again; "Show all details" undoes it all.
