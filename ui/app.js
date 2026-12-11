@@ -754,14 +754,19 @@ function reviewListHtml(review) {
   return `<div class="changes" id="review-list">${rows}${more}</div>`;
 }
 
+function reviewPlanHtml(n) {
+  const applying = n.to_second + n.to_first;
+  return `<strong>${plural(applying, "change")}</strong> will be applied${n.skip ? `, ${n.skip} skipped` : ""}.
+      ${n.destructive ? `<span class="warn">${plural(n.destructive, "item")} will be deleted or overwritten.</span>` : ""}`;
+}
+
 function reviewFootHtml(review) {
   const n = reviewCounts(review);
   const applying = n.to_second + n.to_first;
   return `<div class="review-foot" id="review-foot">
-    <span class="plan"><strong>${plural(applying, "change")}</strong> will be applied${n.skip ? `, ${n.skip} skipped` : ""}.
-      ${n.destructive ? `<span class="warn">${plural(n.destructive, "item")} will be deleted or overwritten.</span>` : ""}</span>
+    <span class="plan" id="review-plan">${reviewPlanHtml(n)}</span>
     <button class="btn" data-action="cancel-review">Cancel</button>
-    <button class="btn btn-primary" data-action="apply" ${applying ? "" : "disabled"}>Apply ${plural(applying, "change")}</button>
+    <button class="btn btn-primary" data-action="apply" id="review-apply" ${applying ? "" : "disabled"}>Apply ${plural(applying, "change")}</button>
   </div>`;
 }
 
@@ -818,9 +823,20 @@ function refreshReview(all = false) {
     $("#activity").outerHTML = reviewHtml(p, review);
     return;
   }
-  $("#review-foot").outerHTML = reviewFootHtml(review);
-  // Filter counts change too.
+  // Update the footer in place: replacing its buttons while background tag
+  // comparisons finish would swallow clicks (mousedown and mouseup must land
+  // on the same element).
   const n = reviewCounts(review);
+  const applying = n.to_second + n.to_first;
+  const plan = $("#review-plan");
+  const html = reviewPlanHtml(n);
+  if (plan && plan.innerHTML !== html) plan.innerHTML = html;
+  const apply = $("#review-apply");
+  if (apply) {
+    apply.disabled = !applying;
+    apply.textContent = `Apply ${plural(applying, "change")}`;
+  }
+  // Filter counts change too.
   document.querySelectorAll(".filter").forEach((b) => {
     const k = b.dataset.filter;
     const v = { all: n.all, conflicts: n.conflicts, to_second: n.to_second, to_first: n.to_first, skip: n.skip }[k];
