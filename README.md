@@ -34,6 +34,13 @@ Bundle identifier: `au.com.sharpblue.syntrix`
 - **History** of every run (manual, reviewed and scheduled) with the same per-item results and the full log.
 - A run lock stops a manual and a scheduled run of the same sync overlapping.
 
+## SSH connection sharing
+
+On macOS and Linux, Syntrix shares one SSH connection per host (OpenSSH multiplexing): Unison's connection and
+Syntrix's own photo-metadata fetches all run over it, so only the first one logs in. The connection closes
+2 minutes after it was last used. Its control socket lives in `/tmp/syntrix-<uid>/`, a folder only you can open.
+Any `-sshargs` you set yourself still apply and take precedence. (Windows' OpenSSH doesn't support this.)
+
 ## Requirements
 
 - Unison installed on this machine (`brew install unison`, `apt install unison`, `winget install unison`), and the **same version** on any SSH remote.

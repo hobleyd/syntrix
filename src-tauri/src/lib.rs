@@ -5,6 +5,7 @@ pub mod parse;
 pub mod paths;
 pub mod runner;
 pub mod scheduler;
+pub mod ssh;
 pub mod unison;
 
 use serde::Serialize;

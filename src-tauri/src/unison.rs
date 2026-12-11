@@ -131,5 +131,6 @@ pub fn build_args(profile: &Profile, with_policy: bool) -> Result<Vec<String>> {
         args.extend(["-ignore".into(), pattern]);
     }
     args.extend(shell_words::split(&profile.extra_args)?);
+    crate::ssh::add_to_unison_args(&mut args, [&profile.root1, &profile.root2]);
     Ok(args)
 }

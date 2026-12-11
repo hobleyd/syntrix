@@ -96,6 +96,9 @@ fn read_copy(profile: &Profile, root: &str, rel: &str) -> Result<Vec<u8>> {
             if let Some(extra) = extra_arg(profile, "-sshargs") {
                 cmd.args(shell_words::split(&extra)?);
             }
+            // Share Unison's connection to this host. ssh keeps the first value it
+            // sees for an option, so the user's own -sshargs above still win.
+            cmd.args(crate::ssh::mux_options());
             // The remote shell parses this, so quote the path for it.
             cmd.arg(&host).arg(format!(
                 "head -c {MAX_BYTES} -- {}",
