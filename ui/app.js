@@ -245,7 +245,7 @@ function differences(c) {
 }
 
 /** Side-by-side state, date, size and permissions of both copies. */
-function versionsHtml(c) {
+function versionsHtml(c, dir = null) {
   const a = c.first, b = c.second;
   if (!a.detail && !b.detail) return "";
   // f(side, otherSide) -> display string for that side.
@@ -267,7 +267,9 @@ function versionsHtml(c) {
   };
   const tags = differences(c);
   return `<div class="compare">
-    <span></span><span class="h">First folder</span><span class="h">Second folder</span>
+    <span></span>
+    <span class="h">First folder${dir === "to_second" ? ' <span class="kept">· kept</span>' : dir === "to_first" ? ' <span class="changes">· will change</span>' : ""}</span>
+    <span class="h">Second folder${dir === "to_first" ? ' <span class="kept">· kept</span>' : dir === "to_second" ? ' <span class="changes">· will change</span>' : ""}</span>
     ${row("State", state)}
     ${row("Modified", modified)}
     ${row("Size", size)}
@@ -570,9 +572,9 @@ function reviewRowHtml(review, i) {
     <span class="icon">${ICONS[kindOf(c)]}</span>
     <span class="path" title="${esc(c.path)}">${pathHtml(c.path)}</span>
     <span class="seg" role="group" aria-label="What to do with ${esc(c.path)}">
-      ${btn("to_first", "← To first", effect(c, "to_first").text)}
+      ${btn("to_second", "Keep first", effect(c, "to_second").text)}
       ${btn("skip", "Skip", effect(c, "skip").text)}
-      ${btn("to_second", "To second →", effect(c, "to_second").text)}
+      ${btn("to_first", "Keep second", effect(c, "to_first").text)}
     </span>
     <div class="what">
       ${c.conflict ? `<span class="outcome conflict">Conflict</span>` : ""}
@@ -580,7 +582,7 @@ function reviewRowHtml(review, i) {
       ${c.conflict && c.reason ? `<span class="reason">${esc(c.reason)}</span>` : ""}
     </div>
     ${review.notes?.[i] ? `<div class="note">${esc(review.notes[i])}</div>` : ""}
-    ${versionsHtml(c)}
+    ${versionsHtml(c, d)}
     ${metadataHtml(review, i)}
   </div>`;
 }
@@ -790,8 +792,8 @@ function reviewHtml(p, review) {
     <div class="toolbar">
       ${f("all", "All", n.all)}
       ${n.conflicts ? f("conflicts", "Conflicts", n.conflicts) : ""}
-      ${f("to_second", "To second →", n.to_second)}
-      ${f("to_first", "← To first", n.to_first)}
+      ${f("to_second", "Keep first", n.to_second)}
+      ${f("to_first", "Keep second", n.to_first)}
       ${f("skip", "Skipped", n.skip)}
       <span class="spacer"></span>
       <input type="text" class="search" id="review-search" placeholder="Filter by path" value="${esc(review.query)}" />
@@ -799,9 +801,9 @@ function reviewHtml(p, review) {
     <div class="toolbar">
       <span class="muted small">For the items shown:</span>
       <button class="btn btn-sm" data-action="bulk" data-dir="suggested">Use suggestions</button>
-      <button class="btn btn-sm" data-action="bulk" data-dir="to_first">All ← to first</button>
+      <button class="btn btn-sm" data-action="bulk" data-dir="to_second">Keep first for all</button>
       <button class="btn btn-sm" data-action="bulk" data-dir="skip">Skip all</button>
-      <button class="btn btn-sm" data-action="bulk" data-dir="to_second">All to second →</button>
+      <button class="btn btn-sm" data-action="bulk" data-dir="to_first">Keep second for all</button>
     </div>
     ${reviewListHtml(review)}
     ${reviewFootHtml(review)}

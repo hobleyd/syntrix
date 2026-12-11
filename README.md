@@ -19,7 +19,7 @@ Bundle identifier: `au.com.sharpblue.syntrix`
   - Linux: a systemd user timer `syntrix-<id>.timer` (`Persistent=true`), or crontab when systemd isn't available
   - Windows: a Task Scheduler task under `\Syntrix\` (runs late if the machine was off)
 - **Review changes** before anything is copied: Syntrix asks Unison for every pending change (without touching either
-  folder) and lists them as rows. Each row has **← To first**, **Skip** and **To second →** buttons and a plain-English
+  folder) and lists them as rows. Each row has **Keep first**, **Skip** and **Keep second** buttons (named by the copy that wins) and a plain-English
   description of what will happen ("Delete from second folder", "Overwrite the first folder's changes", "Restore the file…").
   Conflicts show both versions' dates and sizes, with a suggestion based on the sync's conflict rule. Filter, search and
   bulk-set choices, then apply: only your choices are carried out (`unison -path … -force …`).
