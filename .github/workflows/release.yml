@@ -1,0 +1,176 @@
+name: syntrix-release
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      # The end-to-end test needs a real Unison; without it the test skips itself.
+      - name: Install Unison
+        run: sudo apt-get install -y unison
+
+      - name: Tests
+        working-directory: src-tauri
+        run: cargo test
+
+  prepare:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The version lives in src-tauri/Cargo.toml only; tauri.conf.json has no
+      # version of its own, so Tauri stamps the bundles with this same number.
+      - name: Get version from Cargo.toml
+        id: version
+        run: |
+          VERSION=$(grep -m1 '^version = ' src-tauri/Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+          case "$VERSION" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "Cargo.toml version '$VERSION' is not x.y.z" >&2; exit 1 ;;
+          esac
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Releasing $VERSION"
+
+      - name: Push version tag
+        uses: EndBug/latest-tag@latest
+        with:
+          tag-name: ${{ steps.version.outputs.version }}
+
+  build-macos:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      # One DMG for both Apple Silicon and Intel Macs.
+      - name: Build
+        working-directory: src-tauri
+        run: cargo tauri build --target universal-apple-darwin --bundles dmg
+
+      - name: Name the DMG
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg "syntrix-$VERSION.dmg"
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v0.1.15
+        with:
+          name: 'syntrix-${{ needs.prepare.outputs.version }}'
+          tag_name: ${{ needs.prepare.outputs.version }}
+          files: 'syntrix-${{ needs.prepare.outputs.version }}.dmg'
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build
+        working-directory: src-tauri
+        run: cargo tauri build --bundles nsis
+
+      - name: Name the installer
+        shell: bash
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe "syntrix-$VERSION.exe"
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v0.1.15
+        with:
+          name: 'syntrix-${{ needs.prepare.outputs.version }}'
+          tag_name: ${{ needs.prepare.outputs.version }}
+          files: 'syntrix-${{ needs.prepare.outputs.version }}.exe'
+
+  build-linux:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build
+        working-directory: src-tauri
+        run: cargo tauri build --bundles deb,appimage
+
+      - name: Name the packages
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          cp src-tauri/target/release/bundle/deb/*.deb "syntrix_${VERSION}_amd64.deb"
+          cp src-tauri/target/release/bundle/appimage/*.AppImage "syntrix_${VERSION}_amd64.AppImage"
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v0.1.15
+        with:
+          name: 'syntrix-${{ needs.prepare.outputs.version }}'
+          tag_name: ${{ needs.prepare.outputs.version }}
+          files: |
+            syntrix_${{ needs.prepare.outputs.version }}_amd64.deb
+            syntrix_${{ needs.prepare.outputs.version }}_amd64.AppImage
+          generate_release_notes: true

@@ -1,6 +1,7 @@
 # Syntrix
 
-[![Build](https://github.com/hobleyd/syntrix/actions/workflows/build.yml/badge.svg)](https://github.com/hobleyd/syntrix/actions/workflows/build.yml)
+[![Release](https://github.com/hobleyd/syntrix/actions/workflows/release.yml/badge.svg)](https://github.com/hobleyd/syntrix/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/hobleyd/syntrix)](https://github.com/hobleyd/syntrix/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A friendly desktop front end for the [Unison](https://github.com/bcpierce00/unison) file synchroniser, with daily scheduled syncs.
@@ -34,11 +35,23 @@ Bundle identifier: `au.com.sharpblue.syntrix`
 
 ## Download
 
-Every push to `main` is built for macOS, Windows and Linux by GitHub Actions. Download the installers from the
-**Artifacts** section of the latest successful [Build run](https://github.com/hobleyd/syntrix/actions/workflows/build.yml).
+Get the latest version from the [Releases page](https://github.com/hobleyd/syntrix/releases/latest):
+
+| Platform | File |
+|---|---|
+| macOS (Apple Silicon and Intel) | `syntrix-<version>.dmg` |
+| Windows | `syntrix-<version>.exe` |
+| Linux (Debian, Ubuntu) | `syntrix_<version>_amd64.deb` |
+| Linux (any) | `syntrix_<version>_amd64.AppImage` |
 
 The builds aren't code-signed, so macOS Gatekeeper and Windows SmartScreen will warn on first launch.
 On macOS, right-click the app and choose **Open** the first time.
+
+## Releasing
+
+Every push to `main` builds and publishes a release named `syntrix-<version>`, tagged `<version>`, with the version
+taken from `src-tauri/Cargo.toml`. Bump that version to publish a new release; pushing without a bump rebuilds and
+replaces the files on the current one. Pull requests only run the tests.
 
 ## Build from source
 
@@ -51,7 +64,7 @@ cargo tauri dev      # run in development
 cargo tauri build    # .app/.dmg on macOS, .msi/.exe on Windows, .deb/.rpm/.AppImage on Linux
 ```
 
-Each platform's bundle has to be built on that platform; see `.github/workflows/build.yml`.
+Each platform's bundle has to be built on that platform; see `.github/workflows/release.yml`.
 Linux builds need the WebKitGTK development packages (`libwebkit2gtk-4.1-dev` and friends, as listed in the workflow).
 
 ## How scheduled runs work
