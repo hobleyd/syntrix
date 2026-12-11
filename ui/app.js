@@ -393,7 +393,7 @@ function runHtml(p, run) {
     <div class="card-head">
       <div class="activity-title">${title}</div>
       <div class="actions">
-        ${!finished ? `<button class="btn" data-action="stop" data-id="${esc(p.id)}">Stop</button>` : ""}
+        ${!finished ? `<button class="btn" data-action="stop" data-id="${esc(p.id)}" ${run.stopping ? "disabled" : ""}>${run.stopping ? "Stopping…" : "Stop"}</button>` : ""}
         ${finished && conflicts ? `<button class="btn btn-primary" data-action="preview" data-id="${esc(p.id)}">Resolve ${plural(conflicts, "conflict")}…</button>` : ""}
         ${finished ? `<button class="btn" data-action="dismiss" data-id="${esc(p.id)}">Done</button>` : ""}
       </div>
@@ -727,7 +727,13 @@ document.addEventListener("click", async (e) => {
     case "cancel-edit": S.view = { kind: "detail", id: S.view.id ?? profiles()[0]?.id ?? null }; render(); break;
     case "run": start(id, "run_profile"); break;
     case "preview": start(id, "preview_profile"); break;
-    case "stop": call("cancel_run", { id }); break;
+    case "stop": {
+      const run = S.runs.get(id);
+      if (run) { run.stopping = true; render(); }
+      try { await call("cancel_run", { id }); }
+      catch { if (run) { run.stopping = false; render(); } }
+      break;
+    }
     case "dismiss": S.runs.delete(id); render(); break;
     case "details": showDetails(id, el.dataset.started); break;
     case "close-log": $("#log-dialog").close(); break;

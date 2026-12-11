@@ -7,8 +7,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::thread;
+use std::time::Duration;
 
 use crate::config::{AppConfig, Profile};
 use crate::parse::{Change, Direction, Event, Level, Message, Outcome, Parser};
@@ -81,6 +82,10 @@ pub enum Mode {
     Apply(Vec<Choice>),
 }
 
+/// How long a cancelled run gets to exit after SIGTERM before it is killed outright.
+#[cfg(unix)]
+const CANCEL_GRACE: Duration = Duration::from_secs(5);
+
 /// Lets another thread cancel a run in progress.
 #[derive(Default)]
 pub struct RunHandle {
@@ -89,14 +94,28 @@ pub struct RunHandle {
 }
 
 impl RunHandle {
-    pub fn cancel(&self) {
+    /// Stops Unison and everything it started. With an `ssh://` root Unison has
+    /// an `ssh` child sharing our output pipes; killing only Unison orphans it,
+    /// the pipes never close, and the run never finishes. So on Unix Unison
+    /// runs in its own process group and the whole group is signalled.
+    pub fn cancel(self: &Arc<Self>) {
         self.cancelled.store(true, Ordering::SeqCst);
         let pid = self.pid.load(Ordering::SeqCst);
         if pid == 0 {
             return;
         }
         #[cfg(unix)]
-        let _ = quiet_command("kill").args(["-TERM", &pid.to_string()]).status();
+        {
+            signal_group(pid, "-TERM");
+            let handle = Arc::clone(self);
+            thread::spawn(move || {
+                thread::sleep(CANCEL_GRACE);
+                // `pid` is cleared once that Unison run has fully finished.
+                if handle.pid.load(Ordering::SeqCst) == pid {
+                    signal_group(pid, "-KILL");
+                }
+            });
+        }
         #[cfg(windows)]
         let _ = quiet_command("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
@@ -106,6 +125,14 @@ impl RunHandle {
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
+}
+
+#[cfg(unix)]
+fn signal_group(pgid: u32, signal: &str) {
+    let _ = quiet_command("kill")
+        .args([signal, "--", &format!("-{pgid}")])
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Splits a byte stream on `\n` and `\r` (Unison redraws progress with `\r`).
@@ -294,12 +321,15 @@ pub fn run(
             break;
         }
         raw(&format!("$ {} {}", binary.display(), shell_words::join(&args)), &mut on_line);
-        let child = quiet_command(&binary)
-            .args(&args)
+        let mut cmd = quiet_command(&binary);
+        cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
+            .stderr(Stdio::piped());
+        // Own process group (id = Unison's pid) so cancel also reaches its ssh child.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let child = cmd.spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
