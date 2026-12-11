@@ -44,6 +44,8 @@ struct StateSnapshot {
     config_file: String,
     data_dir: String,
     new_profile: Profile,
+    /// Syntrix's own version, from Cargo.toml.
+    app_version: &'static str,
 }
 
 #[derive(Serialize, Clone)]
@@ -76,6 +78,7 @@ fn get_state() -> CmdResult<StateSnapshot> {
         config_file: paths::config_file().to_string_lossy().into_owned(),
         data_dir: paths::data_dir().to_string_lossy().into_owned(),
         new_profile: Profile::default(),
+        app_version: env!("CARGO_PKG_VERSION"),
     })
 }
 

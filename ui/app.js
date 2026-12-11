@@ -290,8 +290,11 @@ function renderSidebar() {
 
   const u = S.snap.unison;
   const el = $("#unison-status");
-  el.classList.toggle("missing", !u.path);
-  el.textContent = u.path ? u.version || "Unison found" : "Unison not found";
+  // "unison version 2.54.0 (ocaml 4.14.3)" -> "2.54.0"
+  const unisonVersion = u.version?.match(/version\s+(\S+)/)?.[1];
+  const unisonText = !u.path ? "Unison not found" : unisonVersion ? `Unison ${unisonVersion}` : "Unison found";
+  el.innerHTML = `<span>Syntrix ${esc(S.snap.app_version)}</span> · <span class="${u.path ? "" : "bad"}">${esc(unisonText)}</span>`;
+  el.title = u.version ? `Syntrix ${S.snap.app_version}\n${u.version}` : `Syntrix ${S.snap.app_version}`;
 }
 
 function render() {
@@ -791,6 +794,7 @@ function prefsView() {
   <section class="card">
     <div class="card-head"><h2>About this installation</h2><button class="btn btn-sm" data-action="open-data">Open data folder</button></div>
     <dl class="facts">
+      <dt>Syntrix version</dt><dd>${esc(S.snap.app_version)}</dd>
       <dt>Scheduler</dt><dd>${esc(S.snap.scheduler)}</dd>
       <dt>Settings file</dt><dd class="mono">${esc(S.snap.config_file)}</dd>
       <dt>Logs &amp; history</dt><dd class="mono">${esc(S.snap.data_dir)}</dd>
