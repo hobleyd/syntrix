@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Syntrix
+GenericName=File Synchroniser
+Comment=Keep folders in step with Unison
+Exec=syntrix
+# The extension is needed: snapcraft rewrites Icon= to ${SNAP}/<value> when
+# <value> is a file in prime/, and a bare "syntrix" would match the binary.
+Icon=${SNAP}/syntrix.png
+Terminal=false
+Categories=Utility;FileTools;
+StartupWMClass=syntrix

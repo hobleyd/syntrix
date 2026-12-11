@@ -174,3 +174,59 @@ jobs:
             syntrix_${{ needs.prepare.outputs.version }}_amd64.deb
             syntrix_${{ needs.prepare.outputs.version }}_amd64.AppImage
           generate_release_notes: true
+
+  # A separate job because `snapcraft --destructive-mode` builds against the
+  # host, which has to match the snap's base (core24 = Ubuntu 24.04), while the
+  # .deb/.AppImage are built on 22.04 so they run on older distros too.
+  build-snap:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      # --no-bundle: a release binary with the UI embedded, without .deb/.AppImage.
+      - name: Build
+        working-directory: src-tauri
+        run: cargo tauri build --no-bundle
+
+      - name: Prepare snap contents
+        run: |
+          mkdir -p build/snap
+          cp src-tauri/target/release/syntrix build/snap/syntrix
+          cp src-tauri/icons/icon.png build/snap/syntrix.png
+
+      - name: Install Snapcraft
+        # The Snap Store refuses connections now and then; retry rather than fail the release.
+        run: |
+          for attempt in 1 2 3 4 5; do
+            sudo snap install snapcraft --classic && exit 0
+            echo "snap install failed (attempt $attempt), retrying in 30s"
+            sleep 30
+          done
+          exit 1
+
+      - name: Build Snap package
+        run: |
+          sed -i "s/^version: .*/version: '${{ needs.prepare.outputs.version }}'/" snap/snapcraft.yaml
+          snapcraft --destructive-mode
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v0.1.15
+        with:
+          name: 'syntrix-${{ needs.prepare.outputs.version }}'
+          tag_name: ${{ needs.prepare.outputs.version }}
+          files: 'syntrix_${{ needs.prepare.outputs.version }}_amd64.snap'

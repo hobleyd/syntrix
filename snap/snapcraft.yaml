@@ -1,0 +1,45 @@
+name: syntrix
+base: core24
+version: 'dev'
+title: Syntrix
+summary: A friendly front end for the Unison file synchroniser
+description: |
+  Syntrix keeps pairs of folders in step using Unison. Review every pending
+  change and choose what happens to each file, or let a daily schedule sync
+  them while the app is closed. Folders can be local, on external drives, or
+  on another machine over SSH.
+
+  Unison itself is not bundled: install it with your package manager
+  (for example `sudo apt install unison`).
+contact: https://github.com/hobleyd/syntrix/issues
+website: https://github.com/hobleyd/syntrix
+license: MIT
+grade: stable
+# Classic, not strict: Syntrix runs the system's unison (and ssh), reads and
+# writes whichever folders the user picks, and installs systemd user timers
+# or crontab entries for daily syncs. Strict confinement allows none of these.
+# Like the .deb, it uses the host's WebKitGTK (libwebkit2gtk-4.1-0).
+confinement: classic
+
+apps:
+  syntrix:
+    command: syntrix
+    # A path under the prime directory, supplied by the desktop-entry part
+    # below; only a file that a part actually primes resolves the same way
+    # across snapcraft versions (see nightmail's snapcraft.yaml).
+    desktop: usr/share/applications/syntrix.desktop
+
+parts:
+  # build/snap is filled by the release workflow: the release binary (the UI
+  # is embedded in it) and syntrix.png for the desktop entry's icon.
+  syntrix:
+    plugin: dump
+    source: build/snap
+  # Only the .desktop is staged; the icon comes from build/snap.
+  desktop-entry:
+    plugin: dump
+    source: snap/gui
+    organize:
+      syntrix.desktop: usr/share/applications/syntrix.desktop
+    stage:
+      - usr/share/applications/syntrix.desktop

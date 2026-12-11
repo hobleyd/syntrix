@@ -43,6 +43,17 @@ Get the latest version from the [Releases page](https://github.com/hobleyd/syntr
 | Windows | `syntrix-<version>.exe` |
 | Linux (Debian, Ubuntu) | `syntrix_<version>_amd64.deb` |
 | Linux (any) | `syntrix_<version>_amd64.AppImage` |
+| Linux (snap) | `syntrix_<version>_amd64.snap` |
+
+The snap isn't from the Snap Store and uses classic confinement (Syntrix runs your system's `unison`, works on any
+folder you choose and installs systemd timers), so install it with:
+
+```bash
+sudo snap install --classic --dangerous syntrix_<version>_amd64.snap
+```
+
+The snap and AppImage use the system's WebKitGTK 4.1; if Syntrix doesn't start, install it with `sudo apt install libwebkit2gtk-4.1-0`
+(the .deb pulls it in automatically).
 
 The builds aren't code-signed, so macOS Gatekeeper and Windows SmartScreen will warn on first launch.
 On macOS, right-click the app and choose **Open** the first time.

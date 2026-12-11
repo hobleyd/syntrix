@@ -43,5 +43,14 @@ pub fn scheduled_executable() -> anyhow::Result<PathBuf> {
     if let Some(appimage) = std::env::var_os("APPIMAGE") {
         return Ok(PathBuf::from(appimage));
     }
+    // Inside a snap, current_exe() is under /snap/<name>/<revision>/, which
+    // disappears once the snap is refreshed a couple of times. /snap/bin/<name>
+    // always launches the current revision.
+    if let Some(name) = std::env::var_os("SNAP_NAME") {
+        let launcher = PathBuf::from("/snap/bin").join(name);
+        if launcher.exists() {
+            return Ok(launcher);
+        }
+    }
     Ok(std::env::current_exe()?)
 }
