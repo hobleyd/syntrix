@@ -307,3 +307,4 @@ table.meta td { padding: 5px 8px; border-top: 1px solid var(--border); vertical-
 table.meta td:nth-child(3), table.meta td:nth-child(4) { width: 34%; }
 table.meta td:first-child { width: 1%; white-space: nowrap; }
 table.meta .src { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; color: var(--muted); }
+.change .note { grid-column: 2 / -1; font-size: 12.5px; color: var(--ok); font-weight: 550; margin-top: 2px; }

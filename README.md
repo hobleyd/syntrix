@@ -23,6 +23,12 @@ Bundle identifier: `au.com.sharpblue.syntrix`
   description of what will happen ("Delete from second folder", "Overwrite the first folder's changes", "Restore the file…").
   Conflicts show both versions' dates and sizes, with a suggestion based on the sync's conflict rule. Filter, search and
   bulk-set choices, then apply: only your choices are carried out (`unison -path … -force …`).
+- **Photo metadata**: each change shows both copies' state, date, size and permissions. For photos, Syntrix compares
+  the EXIF and XMP tags of both copies (over SSH for remote folders) and lists the fields that differ.
+  This runs automatically for every photo in conflict.
+- **Date-only conflicts**: when both copies are identical apart from the modification time (and, for photos, the EXIF
+  and XMP tags match), Syntrix suggests keeping the **older** date, assuming the newer one was changed by accident.
+  Choices you make yourself are never overridden.
 - **Sync now** runs everything with the conflict rule, showing live progress: phase steps, each item's result
   (done, conflict left alone, failed and why) and warnings, not raw text. The raw Unison output is still one click away.
 - **History** of every run (manual, reviewed and scheduled) with the same per-item results and the full log.

@@ -159,7 +159,12 @@ function effect(c, dir, past = false) {
     if (to.status) return { text: `${v("Replace", "Replaced")} the ${toName}'s version`, destructive: true };
     return { text: `${v("Copy", "Copied")} new ${noun} to ${toName}` };
   }
-  if (f === "props") return { text: `${v("Copy", "Copied")} the ${propsWhat(c)} to ${toName}` };
+  if (f === "props") {
+    if (propsWhat(c) === "modification time" && from.modified) {
+      return { text: `${v("Set", "Set")} the ${toName}'s date to ${fmtStamp(from.modified)}` };
+    }
+    return { text: `${v("Copy", "Copied")} the ${propsWhat(c)} to ${toName}` };
+  }
   if (f === "changed") {
     if (to.status === "deleted") return { text: `${v("Restore", "Restored")} the ${noun} to ${toName} (it was deleted there)` };
     if (to.status) return { text: `${v("Overwrite", "Overwrote")} the ${toName}'s changes`, destructive: true };
@@ -574,6 +579,7 @@ function reviewRowHtml(review, i) {
       <span class="effect ${e.destructive ? "destructive" : ""}">${esc(e.text)}</span>
       ${c.conflict && c.reason ? `<span class="reason">${esc(c.reason)}</span>` : ""}
     </div>
+    ${review.notes?.[i] ? `<div class="note">${esc(review.notes[i])}</div>` : ""}
     ${versionsHtml(c)}
     ${metadataHtml(review, i)}
   </div>`;
@@ -638,22 +644,104 @@ function metadataHtml(review, i) {
   </div>`;
 }
 
-async function compareMetadata(i) {
-  const id = S.view.id;
-  const review = S.reviews.get(id);
-  review.meta ??= {};
+/** Re-renders one review row and the footer, if that review is still on screen. */
+function refreshReviewRow(id, review, i) {
+  if (S.view.kind !== "detail" || S.view.id !== id || S.reviews.get(id) !== review) return;
+  const row = $(`#row-${i}`);
+  if (row) row.outerHTML = reviewRowHtml(review, i);
+  if ($("#review-foot")) refreshReview();
+}
+
+async function runMetadataCompare(id, review, i) {
   review.meta[i] = { loading: true };
-  const rerender = () => {
-    const row = $(`#row-${i}`);
-    if (row && S.reviews.get(id) === review) row.outerHTML = reviewRowHtml(review, i);
-  };
-  rerender();
+  refreshReviewRow(id, review, i);
   try {
     review.meta[i] = { result: await invoke("compare_metadata", { id, path: review.changes[i].path }) };
   } catch (e) {
     review.meta[i] = { error: String(e) };
   }
-  rerender();
+  return review.meta[i];
+}
+
+async function compareMetadata(i) {
+  const id = S.view.id;
+  const review = S.reviews.get(id);
+  const m = await runMetadataCompare(id, review, i);
+  applyOlderDateRule(review, i, m);
+  refreshReviewRow(id, review, i);
+}
+
+/**
+ * A conflict where both copies have the same contents and permissions and only
+ * the modification time differs. Returns the direction that keeps the OLDER
+ * date (copying it over the newer one), or null if it isn't such a conflict.
+ */
+function dateOnlyConflict(c) {
+  if (!c.conflict) return null;
+  // Unison says "changed props" only when the contents are unchanged since the last sync.
+  const sameContents = (x) => /^(changed props|unchanged)/.test(x.detail);
+  if (!sameContents(c.first) || !sameContents(c.second)) return null;
+  if (c.first.perms && c.second.perms && c.first.perms !== c.second.perms) return null;
+  if (c.first.size != null && c.second.size != null && c.first.size !== c.second.size) return null;
+  const a = parseStamp(c.first.modified), b = parseStamp(c.second.modified);
+  if (!a || !b || +a === +b) return null;
+  return a < b ? "to_second" : "to_first";
+}
+
+/**
+ * Rule: if only the date differs (and, for photos, the EXIF and XMP tags are
+ * identical), keep the older date, assuming the newer one was changed by accident.
+ * `m` is the metadata comparison for photos, or null for other files.
+ */
+function applyOlderDateRule(review, i, m) {
+  const c = review.changes[i];
+  const dir = dateOnlyConflict(c);
+  if (!dir) return;
+  let why;
+  if (m) {
+    const r = m.result;
+    if (!r || r.first.error || r.second.error) return;           // couldn't check the tags
+    if (!r.identical && r.differences.length) return;            // tags differ: leave it to the user
+    why = "Suggested: keep the older date. The contents, EXIF and XMP are identical; only the modification time differs.";
+  } else {
+    why = "Suggested: keep the older date. The contents are identical; only the modification time differs.";
+  }
+  review.suggested[i] = dir;
+  review.notes[i] = why;
+  if (!review.touched[i]) review.choice[i] = dir;
+}
+
+/** After a preview: compare tags for photo conflicts and apply the older-date rule. */
+async function autoResolveConflicts(id, review) {
+  const photos = [];
+  review.changes.forEach((c, i) => {
+    if (!c.conflict) return;
+    if (canCompareMetadata(c)) photos.push(i);
+    else applyOlderDateRule(review, i, null);
+  });
+  review.auto = { total: photos.length, done: 0 };
+  const queue = [...photos];
+  const worker = async () => {
+    while (queue.length && S.reviews.get(id) === review) {
+      const i = queue.shift();
+      if (review.meta[i]?.result) { review.auto.done++; continue; }   // already compared by hand
+      const m = await runMetadataCompare(id, review, i);
+      applyOlderDateRule(review, i, m);
+      review.auto.done++;
+      refreshReviewRow(id, review, i);
+      const el = $("#auto-progress");
+      if (el) el.outerHTML = autoProgressHtml(review);
+    }
+  };
+  // A few at a time: each one may open an SSH connection.
+  await Promise.all([worker(), worker(), worker()]);
+}
+
+function autoProgressHtml(review) {
+  const a = review.auto;
+  if (!a?.total) return `<span id="auto-progress"></span>`;
+  if (a.done >= a.total) return `<span id="auto-progress" class="muted small">Photo tags compared for ${plural(a.total, "conflict")}.</span>`;
+  return `<span id="auto-progress" class="small"><span class="outcome running"></span> Comparing photo tags for conflicts: ${a.done} of ${a.total}…</span>`;
 }
 
 function reviewListHtml(review) {
@@ -695,6 +783,8 @@ function reviewHtml(p, review) {
       <div class="activity-title"><h2>Review ${plural(n.all, "change")}</h2>
         ${n.conflicts ? `<span class="chip skipped">${plural(n.conflicts, "conflict")}</span>` : ""}</div>
       <span class="muted small">Nothing has been copied yet. Choose what happens to each item, then apply.</span>
+    </div>
+    <div class="toolbar">${autoProgressHtml(review)}
     </div>
     ${messagesHtml(review.messages)}
     <div class="toolbar">
@@ -916,6 +1006,7 @@ document.addEventListener("click", async (e) => {
     case "choose": {
       const i = Number(el.dataset.i);
       review.choice[i] = el.dataset.dir;
+      review.touched[i] = true;
       $(`#row-${i}`).outerHTML = reviewRowHtml(review, i);
       refreshReview();
       break;
@@ -923,7 +1014,13 @@ document.addEventListener("click", async (e) => {
     case "compare-meta": compareMetadata(Number(el.dataset.i)); break;
     case "bulk": {
       for (const i of visibleIndexes(review)) {
-        review.choice[i] = el.dataset.dir === "suggested" ? review.changes[i].direction : el.dataset.dir;
+        if (el.dataset.dir === "suggested") {
+          review.choice[i] = review.suggested[i];
+          delete review.touched[i];
+        } else {
+          review.choice[i] = el.dataset.dir;
+          review.touched[i] = true;
+        }
       }
       refreshReview(true);
       break;
@@ -1055,15 +1152,21 @@ listen("sync-finished", async ({ payload }) => {
   if (preview) {
     S.runs.delete(id);
     if (record.status !== "cancelled") {
-      S.reviews.set(id, {
+      const review = {
         changes: record.changes,
         choice: record.changes.map((c) => c.direction),
+        suggested: record.changes.map((c) => c.direction),
+        touched: {},   // rows the user chose by hand: never overridden
+        notes: {},     // why Syntrix changed a row's suggestion
+        meta: {},
         messages: record.messages,
         error: record.status === "failed",
         raw: run.raw,
         filter: "all",
         query: ""
-      });
+      };
+      S.reviews.set(id, review);
+      autoResolveConflicts(id, review);
     }
   } else {
     Object.assign(run, { record, changes: record.changes, messages: record.messages });
