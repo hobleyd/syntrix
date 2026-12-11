@@ -37,6 +37,10 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Tests
+        working-directory: src-tauri
+        run: cargo test
+
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
 

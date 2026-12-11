@@ -1,5 +1,6 @@
 pub mod config;
 pub mod lock;
+pub mod parse;
 pub mod paths;
 pub mod runner;
 pub mod scheduler;
@@ -12,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use config::Profile;
-use runner::{RunHandle, RunRecord, RunStatus, Trigger};
+use runner::{Choice, Mode, RunHandle, RunRecord, RunStatus, Trigger};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -120,28 +121,84 @@ fn set_unison_path(path: Option<String>) -> CmdResult<()> {
     config::save(&cfg).map_err(err)
 }
 
-#[tauri::command]
-fn run_profile(app: AppHandle, state: State<AppState>, id: String) -> CmdResult<()> {
+#[derive(Serialize, Clone)]
+struct RunEvent<'a> {
+    profile_id: &'a str,
+    preview: bool,
+    event: &'a parse::Event,
+}
+
+#[derive(Serialize, Clone)]
+struct FinishedEvent<'a> {
+    preview: bool,
+    record: &'a RunRecord,
+}
+
+fn start_run(app: AppHandle, state: State<AppState>, id: String, mode: Mode) -> CmdResult<()> {
     let cfg = config::load().map_err(err)?;
     let profile = cfg.profile(&id).cloned().ok_or("That sync no longer exists.")?;
     let run_lock = lock::RunLock::acquire(&id).map_err(err)?;
     let handle = Arc::new(RunHandle::default());
     state.running.lock().unwrap().insert(id.clone(), handle.clone());
+    let preview = matches!(mode, Mode::Preview);
+    let trigger = if matches!(mode, Mode::Apply(_)) { Trigger::Reviewed } else { Trigger::Manual };
 
     std::thread::spawn(move || {
         let _lock = run_lock;
-        let record = runner::run(&cfg, &profile, Trigger::Manual, &handle, |line| {
-            let _ = app.emit(
-                "sync-output",
-                OutputEvent { profile_id: id.clone(), line: line.to_string() },
-            );
-        });
-        let _ = runner::append_history(&record);
+        let mut record = runner::run(
+            &cfg,
+            &profile,
+            trigger,
+            &mode,
+            &handle,
+            |line| {
+                let _ = app.emit(
+                    "sync-output",
+                    OutputEvent { profile_id: id.clone(), line: line.to_string() },
+                );
+            },
+            |event| {
+                let _ = app.emit("sync-event", RunEvent { profile_id: &id, preview, event });
+            },
+        );
+        if preview {
+            runner::suggest(&profile, &mut record.changes);
+        } else {
+            let _ = runner::append_history(&record);
+        }
         app.state::<AppState>().running.lock().unwrap().remove(&id);
         drop(_lock);
-        let _ = app.emit("sync-finished", &record);
+        let _ = app.emit("sync-finished", FinishedEvent { preview, record: &record });
     });
     Ok(())
+}
+
+/// Full sync using the profile's conflict rule.
+#[tauri::command]
+fn run_profile(app: AppHandle, state: State<AppState>, id: String) -> CmdResult<()> {
+    start_run(app, state, id, Mode::Sync)
+}
+
+/// Lists pending changes without touching either folder.
+#[tauri::command]
+fn preview_profile(app: AppHandle, state: State<AppState>, id: String) -> CmdResult<()> {
+    start_run(app, state, id, Mode::Preview)
+}
+
+/// Propagates the reviewed choices. Skipped paths are left alone.
+#[tauri::command]
+fn apply_changes(
+    app: AppHandle,
+    state: State<AppState>,
+    id: String,
+    choices: Vec<Choice>,
+) -> CmdResult<()> {
+    let choices: Vec<Choice> =
+        choices.into_iter().filter(|c| c.direction != parse::Direction::Skip).collect();
+    if choices.is_empty() {
+        return Err("Nothing to apply: every change is set to Skip.".into());
+    }
+    start_run(app, state, id, Mode::Apply(choices))
 }
 
 #[tauri::command]
@@ -155,9 +212,22 @@ fn cancel_run(state: State<AppState>, id: String) -> CmdResult<()> {
     }
 }
 
+/// History without per-item changes (fetch one run's detail with `get_run`).
 #[tauri::command]
 fn get_history(profile_id: Option<String>, limit: Option<usize>) -> Vec<RunRecord> {
-    runner::load_history(profile_id.as_deref(), limit.unwrap_or(200))
+    let mut runs = runner::load_history(profile_id.as_deref(), limit.unwrap_or(200));
+    for r in &mut runs {
+        r.changes.clear();
+    }
+    runs
+}
+
+#[tauri::command]
+fn get_run(profile_id: String, started: String) -> CmdResult<RunRecord> {
+    runner::load_history(Some(&profile_id), usize::MAX)
+        .into_iter()
+        .find(|r| serde_json::to_value(r.started).ok().and_then(|v| v.as_str().map(String::from)) == Some(started.clone()))
+        .ok_or_else(|| "That run is no longer in the history.".to_string())
 }
 
 #[tauri::command]
@@ -210,9 +280,15 @@ pub fn run_headless(profile_id: &str) -> i32 {
             return 0;
         }
     };
-    let record = runner::run(&cfg, &profile, Trigger::Scheduled, &RunHandle::default(), |l| {
-        println!("{l}")
-    });
+    let record = runner::run(
+        &cfg,
+        &profile,
+        Trigger::Scheduled,
+        &Mode::Sync,
+        &RunHandle::default(),
+        |l| println!("{l}"),
+        |_| {},
+    );
     if let Err(e) = runner::append_history(&record) {
         eprintln!("syntrix: could not record history: {e}");
     }
@@ -245,8 +321,11 @@ pub fn run() {
             delete_profile,
             set_unison_path,
             run_profile,
+            preview_profile,
+            apply_changes,
             cancel_run,
             get_history,
+            get_run,
             read_log,
             open_data_folder,
             detect_unison,

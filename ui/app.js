@@ -4,14 +4,15 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const dialog = window.__TAURI__.dialog;
 
-const MAX_LIVE_LINES = 3000;
+const MAX_RAW_LINES = 5000;
+const MAX_ROWS = 400; // rows rendered per list; filters and search reach the rest
 
 const S = {
-  snap: null,          // state snapshot from the backend
-  history: [],         // all runs, newest first
+  snap: null,           // state snapshot from the backend
+  history: [],          // all runs (without per-item changes), newest first
   view: { kind: "detail", id: null },
-  live: new Map(),     // profile id -> output lines of the latest run from this window
-  localRuns: new Set() // profile ids started from this window
+  runs: new Map(),      // profile id -> live or just-finished run started from this window
+  reviews: new Map()    // profile id -> preview awaiting the user's choices
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -27,10 +28,31 @@ const POLICIES = {
 };
 const STATUS = {
   success: "Synced",
-  skipped: "Conflicts skipped",
+  skipped: "Conflicts left",
   partial: "Some failures",
   failed: "Failed",
   cancelled: "Cancelled"
+};
+const TRIGGER = { manual: "Sync now", scheduled: "Scheduled", reviewed: "Reviewed" };
+const OUTCOME = {
+  pending: "Waiting",
+  running: "Syncing",
+  done: "Done",
+  conflict: "Conflict",
+  skipped: "Skipped",
+  failed: "Failed"
+};
+const PHASES = [
+  ["scanning", "Scanning folders"],
+  ["reconciling", "Comparing"],
+  ["propagating", "Copying"],
+  ["saving", "Saving state"]
+];
+
+const ICONS = {
+  file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5"/></svg>',
+  dir: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2.2h8.4A1.5 1.5 0 0 1 21 8.7v9.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg>',
+  link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>'
 };
 
 // ---------- helpers ----------
@@ -54,9 +76,14 @@ async function call(cmd, args) {
 
 const profiles = () => S.snap?.config.profiles ?? [];
 const profileById = (id) => profiles().find((p) => p.id === id);
-const isRunning = (id) => S.snap?.running.includes(id) || S.localRuns.has(id);
+const liveRun = (id) => {
+  const r = S.runs.get(id);
+  return r && !r.record ? r : null;
+};
+const isRunning = (id) => S.snap?.running.includes(id) || !!liveRun(id);
 const lastRun = (id) => S.history.find((r) => r.profile_id === id);
 const timeStr = (s) => `${pad(s.hour)}:${pad(s.minute)}`;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function fmtDate(iso) {
   const d = new Date(iso);
@@ -79,13 +106,83 @@ function nextRun(schedule) {
   const next = new Date(now);
   next.setHours(schedule.hour, schedule.minute, 0, 0);
   if (next <= now) next.setDate(next.getDate() + 1);
-  const isToday = next.toDateString() === now.toDateString();
-  return `${isToday ? "today" : "tomorrow"} at ${timeStr(schedule)}`;
+  return `${next.toDateString() === now.toDateString() ? "today" : "tomorrow"} at ${timeStr(schedule)}`;
 }
 
-function shortPath(p) {
-  const parts = p.replace(/[\\/]+$/, "").split(/[\\/]/);
-  return parts[parts.length - 1] || p;
+function fmtSize(n) {
+  if (n == null) return "";
+  if (n < 1024) return `${n} B`;
+  const u = ["KB", "MB", "GB", "TB"];
+  let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return `${n.toFixed(n < 10 ? 1 : 0)} ${u[i]}`;
+}
+
+// ---------- describing a change in plain English ----------
+
+const SIDE = { first: "first folder", second: "second folder" };
+
+function kindOf(c) {
+  const s = `${c.first.status} ${c.second.status} ${c.first.detail} ${c.second.detail}`;
+  if (s.includes("dir")) return "dir";
+  if (s.includes("link")) return "link";
+  return "file";
+}
+
+/** What choosing `dir` does to change `c`. Returns { text, destructive }. */
+function effect(c, dir, past = false) {
+  if (dir === "skip") {
+    if (c.conflict) return { text: past ? "Left alone: changed on both sides" : "Leave both versions as they are" };
+    return { text: past ? "Left alone" : "Leave for now (it will show up again next time)" };
+  }
+  const [from, to, toName] = dir === "to_second"
+    ? [c.first, c.second, SIDE.second]
+    : [c.second, c.first, SIDE.first];
+  const noun = { dir: "folder", link: "link", file: "file" }[kindOf(c)];
+  const v = (now, then) => (past ? then : now);
+  const f = from.status;
+
+  if (f === "deleted") return { text: `${v("Delete", "Deleted")} from ${toName}`, destructive: true };
+  if (f.startsWith("new")) {
+    if (to.status) return { text: `${v("Replace", "Replaced")} the ${toName}'s version`, destructive: true };
+    return { text: `${v("Copy", "Copied")} new ${noun} to ${toName}` };
+  }
+  if (f === "props") return { text: `${v("Update", "Updated")} permissions in ${toName}` };
+  if (f === "changed") {
+    if (to.status === "deleted") return { text: `${v("Restore", "Restored")} the ${noun} to ${toName} (it was deleted there)` };
+    if (to.status) return { text: `${v("Overwrite", "Overwrote")} the ${toName}'s changes`, destructive: true };
+    return { text: `${v("Update", "Updated")} ${noun} in ${toName}` };
+  }
+  // The source side is unchanged: this reverses the other side's change.
+  if (to.status === "deleted") return { text: `${v("Restore", "Restored")} the ${noun} to ${toName}` };
+  if (to.status.startsWith("new")) return { text: `${v("Remove", "Removed")} the new ${noun} from ${toName}`, destructive: true };
+  if (to.status === "props") return { text: `${v("Revert", "Reverted")} permissions in ${toName}`, destructive: true };
+  return { text: `${v("Undo", "Undid")} the change in ${toName}`, destructive: true };
+}
+
+function pathHtml(path) {
+  const i = path.lastIndexOf("/");
+  return i < 0
+    ? `<span class="name">${esc(path)}</span>`
+    : `<span class="dir">${esc(path.slice(0, i + 1))}</span><span class="name">${esc(path.slice(i + 1))}</span>`;
+}
+
+function versionsHtml(c) {
+  if (!c.conflict) return "";
+  const desc = (s) => {
+    if (!s.modified) return esc(s.detail || s.status || "unchanged");
+    return `${esc(s.detail || s.status)} · ${esc(s.modified)}${s.size != null ? ` · ${fmtSize(s.size)}` : ""}`;
+  };
+  const a = c.first.modified || "", b = c.second.modified || "";
+  return `<div class="versions">
+    <div class="${a > b ? "newer" : ""}">First: ${desc(c.first)}${a > b ? " (newer)" : ""}</div>
+    <div class="${b > a ? "newer" : ""}">Second: ${desc(c.second)}${b > a ? " (newer)" : ""}</div>
+  </div>`;
+}
+
+function messagesHtml(messages) {
+  if (!messages?.length) return "";
+  return `<div class="messages">${messages.map((m) => `<div class="msg ${m.level}">${esc(m.text)}</div>`).join("")}</div>`;
 }
 
 // ---------- data ----------
@@ -99,14 +196,23 @@ async function refresh() {
   }
 }
 
-// ---------- rendering ----------
+function newRun(id, preview) {
+  const run = { preview, phase: null, changes: [], index: new Map(), messages: [], raw: [], record: null, rawOpen: false };
+  S.runs.set(id, run);
+  return run;
+}
+
+// ---------- rendering: sidebar ----------
 
 function renderSidebar() {
   $("#profile-list").innerHTML = profiles()
     .map((p) => {
       const last = lastRun(p.id);
       const dot = isRunning(p.id) ? "running" : last?.status ?? "";
-      const sub = isRunning(p.id) ? "Syncing…" : p.schedule.enabled ? `Daily at ${timeStr(p.schedule)}` : "Manual only";
+      const sub = isRunning(p.id)
+        ? (liveRun(p.id)?.preview ? "Checking…" : "Syncing…")
+        : S.reviews.has(p.id) ? "Waiting for your review"
+        : p.schedule.enabled ? `Daily at ${timeStr(p.schedule)}` : "Manual only";
       const active = (S.view.kind === "detail" || S.view.kind === "edit") && S.view.id === p.id;
       return `<button class="profile-item ${active ? "active" : ""}" data-action="select" data-id="${esc(p.id)}">
         <span class="dot ${dot}"></span>
@@ -128,12 +234,32 @@ function render() {
   if (S.view.kind === "prefs") main.innerHTML = prefsView();
   else if (S.view.kind === "edit") main.innerHTML = editView(S.view.id ? profileById(S.view.id) : S.snap.new_profile);
   else if (!S.view.id) main.innerHTML = emptyView();
-  else {
-    main.innerHTML = detailView(profileById(S.view.id));
-    const con = $("#live-console");
-    if (con) con.scrollTop = con.scrollHeight;
-  }
+  else main.innerHTML = detailView(profileById(S.view.id));
+  scrollRaw();
 }
+
+/** Re-render just the activity card (frequent during runs). */
+let activityTimer = null;
+function renderActivitySoon(id) {
+  if (activityTimer) return;
+  activityTimer = setTimeout(() => {
+    activityTimer = null;
+    renderSidebar();
+    if (S.view.kind !== "detail" || S.view.id !== id) return;
+    const el = $("#activity");
+    const html = activityHtml(profileById(id));
+    if (el && html) el.outerHTML = html;
+    else render();
+    scrollRaw();
+  }, 120);
+}
+
+function scrollRaw() {
+  const con = $("#raw-console");
+  if (con) con.scrollTop = con.scrollHeight;
+}
+
+// ---------- rendering: views ----------
 
 function unisonBanner() {
   if (S.snap.unison.path) return "";
@@ -147,30 +273,34 @@ function emptyView() {
     <img src="icon.png" alt="" />
     <h1>Keep two folders in step</h1>
     <p>Syntrix runs Unison for you: pick two folders (local, external drive, or a remote machine over SSH),
-       choose how conflicts are handled, and let it sync every day.</p>
+       review what will change, and let it sync every day.</p>
     <button class="btn btn-primary" data-action="new">Create your first sync</button>
   </div>`;
 }
 
 function detailView(p) {
   const running = isRunning(p.id);
+  const last = lastRun(p.id);
   const runs = S.history.filter((r) => r.profile_id === p.id).slice(0, 25);
-  const live = S.live.get(p.id);
-  const canStop = S.localRuns.has(p.id);
+  const busy = running || S.reviews.has(p.id);
+  const noUnison = !S.snap.unison.path;
 
   return `${unisonBanner()}
   <div class="page-head">
     <div>
       <h1>${esc(p.name)}</h1>
-      <div class="subtitle">${running ? "Syncing now…" : lastRun(p.id) ? `Last synced ${fmtDate(lastRun(p.id).finished)} · ${STATUS[lastRun(p.id).status]}` : "Never synced"}</div>
+      <div class="subtitle">${running ? "Working…" : last ? `Last synced ${fmtDate(last.finished)} · ${STATUS[last.status]}` : "Never synced"}</div>
     </div>
     <div class="actions">
-      ${running
-        ? `<button class="btn" data-action="stop" data-id="${esc(p.id)}" ${canStop ? "" : "disabled title='Started by the scheduler'"}>Stop</button>`
-        : `<button class="btn btn-primary" data-action="run" data-id="${esc(p.id)}" ${S.snap.unison.path ? "" : "disabled"}>Sync now</button>`}
+      <button class="btn btn-primary" data-action="preview" data-id="${esc(p.id)}" ${busy || noUnison ? "disabled" : ""}
+        title="See every change and choose what happens before anything is copied">Review changes…</button>
+      <button class="btn" data-action="run" data-id="${esc(p.id)}" ${busy || noUnison ? "disabled" : ""}
+        title="Sync everything now using this sync's conflict rule">Sync now</button>
       <button class="btn" data-action="edit" data-id="${esc(p.id)}">Edit</button>
     </div>
   </div>
+
+  ${activityHtml(p)}
 
   <section class="card">
     <div class="roots">
@@ -178,7 +308,7 @@ function detailView(p) {
       <div class="arrows" aria-label="kept in sync with">⇄</div>
       <div class="root"><div class="label">Second folder</div><div class="path mono">${esc(p.root2)}</div></div>
     </div>
-    <div class="policy">Conflicts: <strong>${POLICIES[p.conflict].t}</strong>${p.ignore.length ? ` · Ignoring ${p.ignore.length} pattern${p.ignore.length > 1 ? "s" : ""}` : ""}</div>
+    <div class="policy">Conflicts during “Sync now” and scheduled runs: <strong>${POLICIES[p.conflict].t}</strong>${p.ignore.length ? ` · Ignoring ${plural(p.ignore.length, "pattern")}` : ""}</div>
   </section>
 
   <section class="card">
@@ -190,30 +320,250 @@ function detailView(p) {
       </label>
       <span>at</span>
       <input type="time" id="sched-time" value="${timeStr(p.schedule)}" data-action="sched" data-id="${esc(p.id)}" />
-      <span class="muted small">${p.schedule.enabled ? `Next run ${nextRun(p.schedule)}. Runs even when Syntrix is closed; if the computer is asleep, it runs when it wakes.` : "Off: this sync only runs when you click Sync now."}</span>
+      <span class="muted small">${p.schedule.enabled ? `Next run ${nextRun(p.schedule)}. Runs even when Syntrix is closed; if the computer is asleep, it runs when it wakes.` : "Off: this sync only runs when you start it."}</span>
     </div>
   </section>
-
-  ${live || running ? `<section class="card">
-    <div class="card-head"><h2>${running ? "Live output" : "Output from last run"}</h2>
-      ${!running && live ? `<button class="btn btn-sm" data-action="clear-live" data-id="${esc(p.id)}">Clear</button>` : ""}</div>
-    <pre class="console" id="live-console">${live ? esc(live.join("\n")) : "Started by the scheduler. The log will appear in the history below when it finishes."}</pre>
-  </section>` : ""}
 
   <section class="card">
     <div class="card-head"><h2>History</h2></div>
     ${runs.length ? `<table>
       <thead><tr><th>When</th><th>Result</th><th>Summary</th><th>Took</th><th></th></tr></thead>
       <tbody>${runs.map((r) => `<tr>
-        <td>${fmtDate(r.started)}<div class="muted small">${r.trigger === "scheduled" ? "Scheduled" : "Manual"}</div></td>
+        <td>${fmtDate(r.started)}<div class="muted small">${TRIGGER[r.trigger] ?? r.trigger}</div></td>
         <td><span class="chip ${r.status}">${STATUS[r.status]}</span></td>
         <td class="summary" title="${esc(r.summary)}">${esc(r.summary)}</td>
         <td class="muted">${duration(r)}</td>
-        <td>${r.log_path ? `<button class="btn btn-sm" data-action="log" data-path="${esc(r.log_path)}" data-title="${esc(`${p.name} · ${fmtDate(r.started)}`)}">Log</button>` : ""}</td>
+        <td><button class="btn btn-sm" data-action="details" data-id="${esc(r.profile_id)}" data-started="${esc(r.started)}">Details</button></td>
       </tr>`).join("")}</tbody></table>`
       : `<p class="muted">No runs yet.</p>`}
   </section>`;
 }
+
+/** The card for whatever is happening now: a run, a review, or a run's results. */
+function activityHtml(p) {
+  const review = S.reviews.get(p.id);
+  if (review) return reviewHtml(p, review);
+  const run = S.runs.get(p.id);
+  if (run) return runHtml(p, run);
+  if (isRunning(p.id)) {
+    return `<section class="card activity" id="activity">
+      <div class="activity-title"><span class="outcome running">Running</span><h2>A scheduled sync is running</h2></div>
+      <p class="muted small" style="margin-bottom:0">It was started by the daily schedule, so its progress isn't shown here. Its results will appear in History when it finishes.</p>
+    </section>`;
+  }
+  return `<div id="activity" hidden></div>`;
+}
+
+function stepsHtml(run) {
+  const at = PHASES.findIndex(([k]) => k === run.phase);
+  const finished = !!run.record;
+  const phases = run.preview ? PHASES.slice(0, 2) : PHASES;
+  return `<div class="steps">${phases.map(([, label], i) => {
+    const cls = finished || i < at ? "done" : i === at ? "now" : "";
+    return `<span class="step ${cls}"><span class="mark">${cls === "done" ? "✓" : ""}</span>${label}</span>`;
+  }).join("")}</div>`;
+}
+
+function rawHtml(lines, open) {
+  return `<details class="raw" data-raw ${open ? "open" : ""}>
+    <summary>Raw Unison output (${plural(lines.length, "line")})</summary>
+    <pre class="console" id="raw-console">${esc(lines.join("\n"))}</pre>
+  </details>`;
+}
+
+function runHtml(p, run) {
+  const finished = !!run.record;
+  const changes = run.changes;
+  const count = (o) => changes.filter((c) => c.outcome === o).length;
+  const conflicts = count("conflict");
+
+  let title;
+  if (!finished) title = `<span class="outcome running"></span><h2>${run.preview ? "Checking for changes…" : "Syncing…"}</h2>`;
+  else if (run.record.status === "cancelled") title = `<h2>Stopped</h2>`;
+  else title = `<span class="chip ${run.record.status}">${STATUS[run.record.status]}</span><h2>${esc(run.record.summary)}</h2>`;
+
+  const tally = changes.length && !run.preview ? `<div class="tally">
+      <span class="chip success">${count("done")} done</span>
+      ${conflicts ? `<span class="chip skipped">${plural(conflicts, "conflict")}</span>` : ""}
+      ${count("failed") ? `<span class="chip failed">${count("failed")} failed</span>` : ""}
+      ${count("pending") + count("running") ? `<span class="chip cancelled">${count("pending") + count("running")} to go</span>` : ""}
+    </div>` : "";
+
+  return `<section class="card activity" id="activity">
+    <div class="card-head">
+      <div class="activity-title">${title}</div>
+      <div class="actions">
+        ${!finished ? `<button class="btn" data-action="stop" data-id="${esc(p.id)}">Stop</button>` : ""}
+        ${finished && conflicts ? `<button class="btn btn-primary" data-action="preview" data-id="${esc(p.id)}">Resolve ${plural(conflicts, "conflict")}…</button>` : ""}
+        ${finished ? `<button class="btn" data-action="dismiss" data-id="${esc(p.id)}">Done</button>` : ""}
+      </div>
+    </div>
+    ${!finished ? stepsHtml(run) : ""}
+    ${messagesHtml(run.messages)}
+    ${tally}
+    ${run.preview && !finished
+      ? `<p class="muted">${changes.length ? `Found ${plural(changes.length, "change")} so far…` : "Looking at both folders…"}</p>`
+      : changes.length ? resultsListHtml(changes)
+      : finished && !run.messages.some((m) => m.level === "error") ? inStepHtml() : ""}
+    ${rawHtml(run.raw, run.rawOpen)}
+  </section>`;
+}
+
+function inStepHtml() {
+  return `<div class="in-step"><div class="tick">✓</div><div><strong>Everything is in step.</strong><div class="muted small">Both folders already match.</div></div></div>`;
+}
+
+function resultsListHtml(changes) {
+  // Problems first, then in-flight, then the rest.
+  const rank = { failed: 0, conflict: 1, running: 2, pending: 3, skipped: 4, done: 5 };
+  const sorted = [...changes].sort((a, b) => rank[a.outcome] - rank[b.outcome]);
+  const rows = sorted.slice(0, MAX_ROWS).map((c) => {
+    const e = effect(c, c.direction, c.outcome === "done");
+    return `<div class="change ${c.outcome === "conflict" ? "is-conflict" : ""} ${c.outcome === "failed" ? "is-failed" : ""}">
+      <span class="icon">${ICONS[kindOf(c)]}</span>
+      <span class="path" title="${esc(c.path)}">${pathHtml(c.path)}</span>
+      <span class="outcome ${c.outcome}">${OUTCOME[c.outcome]}</span>
+      <div class="what"><span class="effect">${esc(c.outcome === "conflict" ? "Left alone: changed on both sides" : e.text)}</span>
+        ${c.reason && c.outcome !== "done" ? `<span class="reason">${esc(c.reason)}</span>` : ""}</div>
+    </div>`;
+  }).join("");
+  const more = sorted.length > MAX_ROWS ? `<div class="more">…and ${sorted.length - MAX_ROWS} more. The full list is in the raw output.</div>` : "";
+  return `<div class="changes">${rows}${more}</div>`;
+}
+
+// ---------- review ----------
+
+function reviewCounts(review) {
+  const n = { all: review.changes.length, conflicts: 0, to_second: 0, to_first: 0, skip: 0, destructive: 0 };
+  review.changes.forEach((c, i) => {
+    const d = review.choice[i];
+    if (c.conflict) n.conflicts++;
+    n[d]++;
+    if (d !== "skip" && effect(c, d).destructive) n.destructive++;
+  });
+  return n;
+}
+
+function visibleIndexes(review) {
+  const q = review.query.trim().toLowerCase();
+  return review.changes
+    .map((c, i) => i)
+    .filter((i) => {
+      const c = review.changes[i];
+      const d = review.choice[i];
+      if (q && !c.path.toLowerCase().includes(q)) return false;
+      switch (review.filter) {
+        case "conflicts": return c.conflict;
+        case "to_second": case "to_first": case "skip": return d === review.filter;
+        default: return true;
+      }
+    });
+}
+
+function reviewRowHtml(review, i) {
+  const c = review.changes[i];
+  const d = review.choice[i];
+  const e = effect(c, d);
+  const btn = (dir, label, title) =>
+    `<button type="button" class="${dir === "skip" ? "skip" : ""}" data-action="choose" data-i="${i}" data-dir="${dir}" aria-pressed="${d === dir}" title="${esc(title)}">${label}</button>`;
+  return `<div class="change ${c.conflict ? "is-conflict" : ""}" id="row-${i}">
+    <span class="icon">${ICONS[kindOf(c)]}</span>
+    <span class="path" title="${esc(c.path)}">${pathHtml(c.path)}</span>
+    <span class="seg" role="group" aria-label="What to do with ${esc(c.path)}">
+      ${btn("to_first", "← To first", effect(c, "to_first").text)}
+      ${btn("skip", "Skip", effect(c, "skip").text)}
+      ${btn("to_second", "To second →", effect(c, "to_second").text)}
+    </span>
+    <div class="what">
+      ${c.conflict ? `<span class="outcome conflict">Conflict</span>` : ""}
+      <span class="effect ${e.destructive ? "destructive" : ""}">${esc(e.text)}</span>
+      ${c.conflict && c.reason ? `<span class="reason">${esc(c.reason)}</span>` : ""}
+    </div>
+    ${versionsHtml(c)}
+  </div>`;
+}
+
+function reviewListHtml(review) {
+  const idx = visibleIndexes(review);
+  if (!idx.length) return `<div class="changes"><div class="more">Nothing matches.</div></div>`;
+  const rows = idx.slice(0, MAX_ROWS).map((i) => reviewRowHtml(review, i)).join("");
+  const more = idx.length > MAX_ROWS ? `<div class="more">Showing ${MAX_ROWS} of ${idx.length}. Search or filter to see the rest; hidden changes keep their current choice.</div>` : "";
+  return `<div class="changes" id="review-list">${rows}${more}</div>`;
+}
+
+function reviewFootHtml(review) {
+  const n = reviewCounts(review);
+  const applying = n.to_second + n.to_first;
+  return `<div class="review-foot" id="review-foot">
+    <span class="plan"><strong>${plural(applying, "change")}</strong> will be applied${n.skip ? `, ${n.skip} skipped` : ""}.
+      ${n.destructive ? `<span class="warn">${plural(n.destructive, "item")} will be deleted or overwritten.</span>` : ""}</span>
+    <button class="btn" data-action="cancel-review">Cancel</button>
+    <button class="btn btn-primary" data-action="apply" ${applying ? "" : "disabled"}>Apply ${plural(applying, "change")}</button>
+  </div>`;
+}
+
+function reviewHtml(p, review) {
+  if (review.error || !review.changes.length) {
+    return `<section class="card activity" id="activity">
+      <div class="card-head"><h2>${review.error ? "Couldn't check for changes" : "Review changes"}</h2>
+        <div class="actions">
+          ${review.error ? `<button class="btn" data-action="preview" data-id="${esc(p.id)}">Try again</button>` : ""}
+          <button class="btn" data-action="cancel-review">Done</button></div></div>
+      ${messagesHtml(review.messages)}
+      ${review.error ? "" : inStepHtml()}
+      ${rawHtml(review.raw, false)}
+    </section>`;
+  }
+  const n = reviewCounts(review);
+  const f = (key, label, count) =>
+    `<button class="filter" data-action="filter" data-filter="${key}" aria-pressed="${review.filter === key}">${label}<span class="n">${count}</span></button>`;
+  return `<section class="card activity" id="activity">
+    <div class="card-head">
+      <div class="activity-title"><h2>Review ${plural(n.all, "change")}</h2>
+        ${n.conflicts ? `<span class="chip skipped">${plural(n.conflicts, "conflict")}</span>` : ""}</div>
+      <span class="muted small">Nothing has been copied yet. Choose what happens to each item, then apply.</span>
+    </div>
+    ${messagesHtml(review.messages)}
+    <div class="toolbar">
+      ${f("all", "All", n.all)}
+      ${n.conflicts ? f("conflicts", "Conflicts", n.conflicts) : ""}
+      ${f("to_second", "To second →", n.to_second)}
+      ${f("to_first", "← To first", n.to_first)}
+      ${f("skip", "Skipped", n.skip)}
+      <span class="spacer"></span>
+      <input type="text" class="search" id="review-search" placeholder="Filter by path" value="${esc(review.query)}" />
+    </div>
+    <div class="toolbar">
+      <span class="muted small">For the items shown:</span>
+      <button class="btn btn-sm" data-action="bulk" data-dir="suggested">Use suggestions</button>
+      <button class="btn btn-sm" data-action="bulk" data-dir="to_first">All ← to first</button>
+      <button class="btn btn-sm" data-action="bulk" data-dir="skip">Skip all</button>
+      <button class="btn btn-sm" data-action="bulk" data-dir="to_second">All to second →</button>
+    </div>
+    ${reviewListHtml(review)}
+    ${reviewFootHtml(review)}
+  </section>`;
+}
+
+function refreshReview(all = false) {
+  const review = S.reviews.get(S.view.id);
+  if (!review) return;
+  if (all) {
+    const p = profileById(S.view.id);
+    $("#activity").outerHTML = reviewHtml(p, review);
+    return;
+  }
+  $("#review-foot").outerHTML = reviewFootHtml(review);
+  // Filter counts change too.
+  const n = reviewCounts(review);
+  document.querySelectorAll(".filter").forEach((b) => {
+    const k = b.dataset.filter;
+    const v = { all: n.all, conflicts: n.conflicts, to_second: n.to_second, to_first: n.to_first, skip: n.skip }[k];
+    b.querySelector(".n").textContent = v;
+  });
+}
+
+// ---------- edit & prefs ----------
 
 function editView(p) {
   const isNew = !p.id;
@@ -224,7 +574,7 @@ function editView(p) {
 
   return `<div class="page-head">
     <div><h1>${isNew ? "New sync" : `Edit “${esc(p.name)}”`}</h1>
-      <div class="subtitle">Syntrix runs Unison non-interactively, so pick how conflicts are handled up front.</div></div>
+      <div class="subtitle">The conflict rule applies to “Sync now” and scheduled runs. With “Review changes” you decide each item yourself.</div></div>
   </div>
   <form id="edit-form" class="card" data-id="${esc(p.id)}">
     <div class="field">
@@ -329,23 +679,38 @@ async function saveProfile(profile) {
   return res.profile;
 }
 
-async function runProfile(id) {
-  S.live.set(id, []);
-  S.localRuns.add(id);
+async function start(id, cmd, args = {}) {
+  S.reviews.delete(id);
+  newRun(id, cmd === "preview_profile");
   render();
   try {
-    await call("run_profile", { id });
+    await call(cmd, { id, ...args });
   } catch {
-    S.localRuns.delete(id);
-    S.live.delete(id);
+    S.runs.delete(id);
     render();
   }
 }
 
-async function showLog(path, title) {
-  const text = await call("read_log", { path });
-  $("#log-title").textContent = title;
-  $("#log-body").textContent = text;
+async function showDetails(profileId, started) {
+  const r = await call("get_run", { profileId, started });
+  $("#log-title").textContent = `${r.profile_name} · ${fmtDate(r.started)} · ${TRIGGER[r.trigger] ?? r.trigger}`;
+  const more = r.changes_total > r.changes.length ? `<p class="muted small">Showing ${r.changes.length} of ${r.changes_total} items; the raw log has them all.</p>` : "";
+  $("#log-body").innerHTML = `
+    <p><span class="chip ${r.status}">${STATUS[r.status]}</span> ${esc(r.summary)} <span class="muted">· took ${duration(r)}</span></p>
+    ${messagesHtml(r.messages)}
+    ${r.changes.length ? resultsListHtml(r.changes) : ""}
+    ${more}
+    ${r.log_path ? `<details class="raw" data-log="${esc(r.log_path)}" ${r.changes.length || r.messages.length ? "" : "open"}>
+      <summary>Raw Unison output</summary><pre class="console">Loading…</pre></details>` : ""}`;
+  const det = $("#log-body details[data-log]");
+  const load = async () => {
+    try { det.querySelector("pre").textContent = await invoke("read_log", { path: det.dataset.log }); }
+    catch (e) { det.querySelector("pre").textContent = String(e); }
+  };
+  if (det) {
+    if (det.open) load();
+    else det.addEventListener("toggle", load, { once: true });
+  }
   $("#log-dialog").showModal();
 }
 
@@ -353,18 +718,52 @@ document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-action]");
   if (!el || el.tagName === "INPUT") return;
   const { action, id } = el.dataset;
+  const review = S.reviews.get(S.view.id);
   switch (action) {
     case "select": S.view = { kind: "detail", id }; render(); break;
     case "new": S.view = { kind: "edit", id: null }; render(); $("#f-name")?.focus(); break;
     case "edit": S.view = { kind: "edit", id }; render(); break;
     case "prefs": S.view = { kind: "prefs" }; render(); break;
     case "cancel-edit": S.view = { kind: "detail", id: S.view.id ?? profiles()[0]?.id ?? null }; render(); break;
-    case "run": runProfile(id); break;
+    case "run": start(id, "run_profile"); break;
+    case "preview": start(id, "preview_profile"); break;
     case "stop": call("cancel_run", { id }); break;
-    case "clear-live": S.live.delete(id); render(); break;
-    case "log": showLog(el.dataset.path, el.dataset.title); break;
+    case "dismiss": S.runs.delete(id); render(); break;
+    case "details": showDetails(id, el.dataset.started); break;
     case "close-log": $("#log-dialog").close(); break;
     case "open-data": call("open_data_folder"); break;
+
+    case "choose": {
+      const i = Number(el.dataset.i);
+      review.choice[i] = el.dataset.dir;
+      $(`#row-${i}`).outerHTML = reviewRowHtml(review, i);
+      refreshReview();
+      break;
+    }
+    case "bulk": {
+      for (const i of visibleIndexes(review)) {
+        review.choice[i] = el.dataset.dir === "suggested" ? review.changes[i].direction : el.dataset.dir;
+      }
+      refreshReview(true);
+      break;
+    }
+    case "filter": review.filter = el.dataset.filter; refreshReview(true); break;
+    case "cancel-review": S.reviews.delete(S.view.id); render(); break;
+    case "apply": {
+      const n = reviewCounts(review);
+      if (n.destructive) {
+        const ok = await dialog.ask(
+          `${plural(n.destructive, "item")} will be deleted or overwritten. Apply ${plural(n.to_first + n.to_second, "change")}?`,
+          { title: "Apply changes", kind: "warning", okLabel: "Apply", cancelLabel: "Go back" });
+        if (!ok) return;
+      }
+      const choices = review.changes
+        .map((c, i) => ({ path: c.path, direction: review.choice[i] }))
+        .filter((c) => c.direction !== "skip");
+      start(S.view.id, "apply_changes", { choices });
+      break;
+    }
+
     case "browse": {
       const dir = await dialog.open({ directory: true, multiple: false });
       if (dir) $(`#${el.dataset.target}`).value = dir;
@@ -384,7 +783,8 @@ document.addEventListener("click", async (e) => {
       const ok = await dialog.ask(`Delete “${p.name}”? Its schedule is removed too. Your files are not touched.`, { title: "Delete sync", kind: "warning" });
       if (!ok) return;
       await call("delete_profile", { id });
-      S.live.delete(id);
+      S.runs.delete(id);
+      S.reviews.delete(id);
       await refresh();
       S.view = { kind: "detail", id: profiles()[0]?.id ?? null };
       render();
@@ -393,6 +793,21 @@ document.addEventListener("click", async (e) => {
     }
   }
 });
+
+document.addEventListener("input", (e) => {
+  if (e.target.id !== "review-search") return;
+  const review = S.reviews.get(S.view.id);
+  review.query = e.target.value;
+  $("#review-list").outerHTML = reviewListHtml(review);
+});
+
+// Remember whether the raw output is expanded across re-renders.
+document.addEventListener("toggle", (e) => {
+  if (!e.target.matches?.("details[data-raw]")) return;
+  const run = S.runs.get(S.view.id);
+  if (run) run.rawOpen = e.target.open;
+  if (e.target.open) scrollRaw();
+}, true);
 
 document.addEventListener("change", async (e) => {
   if (e.target.dataset.action !== "sched") return;
@@ -420,24 +835,62 @@ document.addEventListener("submit", async (e) => {
 // ---------- events from the backend ----------
 
 listen("sync-output", ({ payload }) => {
-  const lines = S.live.get(payload.profile_id) ?? [];
-  lines.push(payload.line);
-  if (lines.length > MAX_LIVE_LINES) lines.splice(0, lines.length - MAX_LIVE_LINES);
-  S.live.set(payload.profile_id, lines);
-  const con = $("#live-console");
-  if (con && S.view.kind === "detail" && S.view.id === payload.profile_id) {
-    const atBottom = con.scrollTop + con.clientHeight >= con.scrollHeight - 30;
-    con.textContent = lines.join("\n");
-    if (atBottom) con.scrollTop = con.scrollHeight;
+  const run = S.runs.get(payload.profile_id);
+  if (!run) return;
+  run.raw.push(payload.line);
+  if (run.raw.length > MAX_RAW_LINES) run.raw.splice(0, run.raw.length - MAX_RAW_LINES);
+  if (run.rawOpen) renderActivitySoon(payload.profile_id);
+});
+
+listen("sync-event", ({ payload }) => {
+  const { profile_id: id, event } = payload;
+  const run = S.runs.get(id) ?? newRun(id, payload.preview);
+  switch (event.type) {
+    case "phase": run.phase = event.phase; break;
+    case "message": run.messages.push(event.message); break;
+    case "change": {
+      const i = run.index.get(event.change.path);
+      if (i == null) {
+        run.index.set(event.change.path, run.changes.length);
+        run.changes.push(event.change);
+      } else {
+        run.changes[i] = event.change;
+      }
+      break;
+    }
+    case "update": {
+      const i = run.index.get(event.path);
+      if (i != null) Object.assign(run.changes[i], { outcome: event.outcome, reason: event.reason });
+      break;
+    }
   }
+  renderActivitySoon(id);
 });
 
 listen("sync-finished", async ({ payload }) => {
-  S.localRuns.delete(payload.profile_id);
+  const { preview, record } = payload;
+  const id = record.profile_id;
+  const run = S.runs.get(id) ?? newRun(id, preview);
+  if (preview) {
+    S.runs.delete(id);
+    if (record.status !== "cancelled") {
+      S.reviews.set(id, {
+        changes: record.changes,
+        choice: record.changes.map((c) => c.direction),
+        messages: record.messages,
+        error: record.status === "failed",
+        raw: run.raw,
+        filter: "all",
+        query: ""
+      });
+    }
+  } else {
+    Object.assign(run, { record, changes: record.changes, messages: record.messages });
+    const kind = record.status === "failed" ? "error" : "info";
+    if (S.view.kind !== "detail" || S.view.id !== id) toast(`${record.profile_name}: ${STATUS[record.status]}. ${record.summary}`, kind, 7000);
+  }
   await refresh();
   if (S.view.kind === "detail") render(); else renderSidebar();
-  const kind = payload.status === "failed" ? "error" : "info";
-  toast(`${payload.profile_name}: ${STATUS[payload.status]}. ${payload.summary}`, kind, 7000);
 });
 
 // Pick up runs started by the OS scheduler while the window is open.
@@ -446,7 +899,8 @@ async function poll() {
   try { await refresh(); } catch { return; }
   const after = JSON.stringify([S.snap.running, S.history[0]?.started]);
   if (before !== after) {
-    if (S.view.kind === "detail") render(); else renderSidebar();
+    // Don't disturb a review in progress.
+    if (S.view.kind === "detail" && !S.reviews.has(S.view.id)) render(); else renderSidebar();
   }
 }
 setInterval(poll, 15000);

@@ -1,4 +1,4 @@
-//! Running one sync and recording the result.
+//! Running Unison (sync, preview, or applying reviewed choices) and recording the result.
 
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
@@ -11,29 +11,37 @@ use std::sync::mpsc;
 use std::thread;
 
 use crate::config::{AppConfig, Profile};
+use crate::parse::{Change, Direction, Event, Level, Message, Outcome, Parser};
 use crate::paths;
 use crate::unison::{self, quiet_command};
 
 /// Logs kept per profile.
 const LOGS_TO_KEEP: usize = 60;
+/// Changes stored per history record (the log file always has everything).
+const CHANGES_TO_STORE: usize = 1000;
+/// `-path` arguments per Unison invocation when applying choices.
+const PATHS_PER_RUN: usize = 200;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Trigger {
+    /// "Sync now": everything, using the profile's conflict rule.
     Manual,
     Scheduled,
+    /// Choices made in "Review changes".
+    Reviewed,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
-    /// Exit 0: everything synced.
+    /// Everything synced.
     Success,
-    /// Exit 1: completed, but some items (usually conflicts) were skipped.
+    /// Completed, but some items (usually conflicts) were left alone.
     Skipped,
-    /// Exit 2: completed with non-fatal failures.
+    /// Completed with some failures.
     Partial,
-    /// Exit 3 or could not start.
+    /// Fatal error or could not start.
     Failed,
     Cancelled,
 }
@@ -49,6 +57,28 @@ pub struct RunRecord {
     pub exit_code: Option<i32>,
     pub summary: String,
     pub log_path: Option<String>,
+    #[serde(default)]
+    pub changes: Vec<Change>,
+    /// Total before truncation to `CHANGES_TO_STORE`.
+    #[serde(default)]
+    pub changes_total: usize,
+    #[serde(default)]
+    pub messages: Vec<Message>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Choice {
+    pub path: String,
+    pub direction: Direction,
+}
+
+pub enum Mode {
+    /// Full non-interactive sync using the profile's conflict rule.
+    Sync,
+    /// List what would change without touching either folder.
+    Preview,
+    /// Propagate exactly these paths in these directions.
+    Apply(Vec<Choice>),
 }
 
 /// Lets another thread cancel a run in progress.
@@ -71,6 +101,10 @@ impl RunHandle {
         let _ = quiet_command("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .status();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
     }
 }
 
@@ -100,27 +134,10 @@ fn pump(mut reader: impl Read, tx: mpsc::Sender<String>) {
     }
 }
 
-fn is_progress_line(line: &str) -> bool {
-    line.contains(" ETA") && line.contains('%')
-}
-
-fn is_summary_line(line: &str) -> bool {
-    let l = line.trim_start();
-    l.starts_with("Synchronization complete")
-        || l.starts_with("Synchronization incomplete")
-        || l.starts_with("Nothing to do")
-        || l.starts_with("Fatal error")
-}
-
-/// "Synchronization complete at 09:20:05  (3 items …)" -> "Synchronization complete (3 items …)"
-fn tidy_summary(line: &str) -> String {
-    let line = line.trim();
-    if let (Some(at), Some(paren)) = (line.find(" at "), line.find('(')) {
-        if at < paren {
-            return format!("{} {}", &line[..at], &line[paren..]);
-        }
-    }
-    line.to_string()
+/// Progress-bar redraws, unless a `[BGN]`/`[END]` marker shares the line.
+fn is_noise(line: &str) -> bool {
+    let t = line.trim();
+    t.is_empty() || (t.contains(" ETA") && t.contains('%') && !t.contains("] ")) || t == "Starting..."
 }
 
 fn open_log(profile: &Profile, started: &DateTime<Local>) -> Option<(PathBuf, File)> {
@@ -143,27 +160,236 @@ fn prune_logs(dir: &PathBuf) {
     }
 }
 
-/// Runs Unison for `profile`, calling `on_line` with each line of output.
+/// The Unison argument lists this mode needs, run in order.
+fn invocations(profile: &Profile, mode: &Mode) -> anyhow::Result<Vec<Vec<String>>> {
+    match mode {
+        Mode::Sync => Ok(vec![unison::build_args(profile, true)?]),
+        Mode::Preview => {
+            let mut args = unison::build_args(profile, false)?;
+            for root in [profile.root1.trim(), profile.root2.trim()] {
+                for flag in ["-noupdate", "-nodeletion", "-nocreation"] {
+                    args.extend([flag.to_string(), root.to_string()]);
+                }
+            }
+            Ok(vec![args])
+        }
+        Mode::Apply(choices) => {
+            let base = unison::build_args(profile, false)?;
+            let mut runs = vec![];
+            for (direction, from_root) in [
+                (Direction::ToSecond, profile.root1.trim()),
+                (Direction::ToFirst, profile.root2.trim()),
+            ] {
+                let paths: Vec<&str> = choices
+                    .iter()
+                    .filter(|c| c.direction == direction)
+                    .map(|c| c.path.as_str())
+                    .collect();
+                for chunk in paths.chunks(PATHS_PER_RUN) {
+                    let mut args = base.clone();
+                    args.extend(["-force".to_string(), from_root.to_string()]);
+                    for p in chunk {
+                        args.extend(["-path".to_string(), p.to_string()]);
+                    }
+                    runs.push(args);
+                }
+            }
+            Ok(runs)
+        }
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// A plain-English one-liner for the history list.
+fn summarise(status: RunStatus, preview: bool, changes: &[Change], messages: &[Message]) -> String {
+    if status == RunStatus::Cancelled {
+        return "Cancelled".into();
+    }
+    if let Some(err) = messages.iter().find(|m| m.level == Level::Error) {
+        return err.text.clone();
+    }
+    if changes.is_empty() {
+        return "Already in step: nothing to do".into();
+    }
+    if preview {
+        let conflicts = changes.iter().filter(|c| c.conflict).count();
+        let mut s = plural(changes.len(), "change", "changes");
+        if conflicts > 0 {
+            s.push_str(&format!(", {}", plural(conflicts, "conflict", "conflicts")));
+        }
+        return s;
+    }
+    let count = |o: Outcome| changes.iter().filter(|c| c.outcome == o).count();
+    let mut parts = vec![plural(count(Outcome::Done), "item synced", "items synced")];
+    for (o, one, many) in [
+        (Outcome::Conflict, "conflict left alone", "conflicts left alone"),
+        (Outcome::Failed, "failed", "failed"),
+    ] {
+        if count(o) > 0 {
+            parts.push(plural(count(o), one, many));
+        }
+    }
+    parts.join(", ")
+}
+
+/// Runs Unison for `profile`. `on_line` gets raw output; `on_event` gets parsed events.
 pub fn run(
     cfg: &AppConfig,
     profile: &Profile,
     trigger: Trigger,
+    mode: &Mode,
     handle: &RunHandle,
     mut on_line: impl FnMut(&str),
+    mut on_event: impl FnMut(&Event),
 ) -> RunRecord {
+    let preview = matches!(mode, Mode::Preview);
     let started = Local::now();
-    let log = open_log(profile, &started);
+    let log = if preview { None } else { open_log(profile, &started) };
     let log_path = log.as_ref().map(|(p, _)| p.to_string_lossy().into_owned());
     let mut log_file = log.map(|(_, f)| f);
+    let mut parser = Parser::new(preview);
 
-    let mut emit = |line: &str, on_line: &mut dyn FnMut(&str)| {
+    let mut raw = |line: &str, on_line: &mut dyn FnMut(&str)| {
         if let Some(f) = log_file.as_mut() {
             let _ = writeln!(f, "{line}");
         }
         on_line(line);
     };
 
-    let finish = |status: RunStatus, exit_code: Option<i32>, summary: String| RunRecord {
+    let mut exit_code: Option<i32> = None;
+    let mut fatal: Option<String> = None;
+
+    let runs = match (unison::resolve(cfg), invocations(profile, mode)) {
+        (None, _) => {
+            fatal = Some("Unison was not found. Install it, or set its location in Preferences.".into());
+            vec![]
+        }
+        (_, Err(e)) => {
+            fatal = Some(format!("Invalid settings: {e}"));
+            vec![]
+        }
+        (Some(binary), Ok(runs)) => runs.into_iter().map(|a| (binary.clone(), a)).collect(),
+    };
+
+    raw(
+        &format!(
+            "▶ {} \"{}\" started {}",
+            match (preview, trigger) {
+                (true, _) => "Preview of",
+                (_, Trigger::Manual) => "Manual sync",
+                (_, Trigger::Scheduled) => "Scheduled sync",
+                (_, Trigger::Reviewed) => "Reviewed sync",
+            },
+            profile.name,
+            started.format("%Y-%m-%d %H:%M:%S")
+        ),
+        &mut on_line,
+    );
+
+    for (binary, args) in runs {
+        if handle.is_cancelled() {
+            break;
+        }
+        raw(&format!("$ {} {}", binary.display(), shell_words::join(&args)), &mut on_line);
+        let child = quiet_command(&binary)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                fatal = Some(format!("Could not start Unison: {e}"));
+                break;
+            }
+        };
+        handle.pid.store(child.id(), Ordering::SeqCst);
+
+        let (tx, rx) = mpsc::channel();
+        let readers = [
+            child.stdout.take().map(|s| {
+                let tx = tx.clone();
+                thread::spawn(move || pump(s, tx))
+            }),
+            child.stderr.take().map(|s| {
+                let tx = tx.clone();
+                thread::spawn(move || pump(s, tx))
+            }),
+        ];
+        drop(tx);
+
+        for line in rx {
+            for ev in parser.feed(&line) {
+                on_event(&ev);
+            }
+            if !is_noise(&line) {
+                raw(&line, &mut on_line);
+            }
+        }
+        for r in readers.into_iter().flatten() {
+            let _ = r.join();
+        }
+        let code = child.wait().ok().and_then(|s| s.code());
+        handle.pid.store(0, Ordering::SeqCst);
+        exit_code = Some(exit_code.unwrap_or(0).max(code.unwrap_or(3)));
+        if code.unwrap_or(3) >= 3 {
+            break;
+        }
+    }
+
+    let cancelled = handle.is_cancelled();
+    if let Some(text) = fatal {
+        raw(&text, &mut on_line);
+        let ev = Event::Message { message: Message { level: Level::Error, text: text.clone() } };
+        parser.messages.push(Message { level: Level::Error, text });
+        on_event(&ev);
+    }
+    let completed = !cancelled && exit_code.is_some_and(|c| c < 3);
+    for ev in parser.finish(completed) {
+        on_event(&ev);
+    }
+
+    let status = if cancelled {
+        RunStatus::Cancelled
+    } else if preview {
+        if completed { RunStatus::Success } else { RunStatus::Failed }
+    } else {
+        match exit_code {
+            Some(0) => RunStatus::Success,
+            Some(1) => RunStatus::Skipped,
+            Some(2) => RunStatus::Partial,
+            _ => RunStatus::Failed,
+        }
+    };
+    // A failed run with no message from Unison still needs an explanation.
+    if status == RunStatus::Failed && !parser.messages.iter().any(|m| m.level == Level::Error) {
+        let msg = Message {
+            level: Level::Error,
+            text: format!(
+                "Unison stopped with an error (exit code {}). See the raw output for details.",
+                exit_code.map_or("none".into(), |c| c.to_string())
+            ),
+        };
+        on_event(&Event::Message { message: msg.clone() });
+        parser.messages.push(msg);
+    }
+
+    let summary = summarise(status, preview, &parser.changes, &parser.messages);
+    raw(
+        &format!("■ Finished: {summary} (exit code {})", exit_code.map_or("none".into(), |c| c.to_string())),
+        &mut on_line,
+    );
+
+    let changes_total = parser.changes.len();
+    let mut changes = parser.changes;
+    if !preview {
+        changes.truncate(CHANGES_TO_STORE);
+    }
+    RunRecord {
         profile_id: profile.id.clone(),
         profile_name: profile.name.clone(),
         trigger,
@@ -172,110 +398,30 @@ pub fn run(
         status,
         exit_code,
         summary,
-        log_path: log_path.clone(),
-    };
+        log_path,
+        changes,
+        changes_total,
+        messages: parser.messages,
+    }
+}
 
-    let Some(binary) = unison::resolve(cfg) else {
-        let msg = "Unison was not found. Install it, or set its location in Preferences.";
-        emit(msg, &mut on_line);
-        return finish(RunStatus::Failed, None, msg.into());
-    };
-    let args = match unison::build_args(profile) {
-        Ok(a) => a,
-        Err(e) => {
-            let msg = format!("Invalid settings: {e}");
-            emit(&msg, &mut on_line);
-            return finish(RunStatus::Failed, None, msg);
-        }
-    };
-
-    emit(
-        &format!(
-            "▶ {} sync \"{}\" started {}",
-            match trigger {
-                Trigger::Manual => "Manual",
-                Trigger::Scheduled => "Scheduled",
+/// Fills in each previewed change's suggested direction from the profile's conflict rule.
+pub fn suggest(profile: &Profile, changes: &mut [Change]) {
+    use crate::config::ConflictPolicy;
+    for c in changes.iter_mut().filter(|c| c.conflict) {
+        c.direction = match profile.conflict {
+            ConflictPolicy::Skip => Direction::Skip,
+            ConflictPolicy::Root1 => Direction::ToSecond,
+            ConflictPolicy::Root2 => Direction::ToFirst,
+            ConflictPolicy::Newer => match (&c.first.modified, &c.second.modified) {
+                (Some(a), Some(b)) if a > b => Direction::ToSecond,
+                (Some(a), Some(b)) if b > a => Direction::ToFirst,
+                (Some(_), None) => Direction::ToSecond,
+                (None, Some(_)) => Direction::ToFirst,
+                _ => Direction::Skip,
             },
-            profile.name,
-            started.format("%Y-%m-%d %H:%M:%S")
-        ),
-        &mut on_line,
-    );
-    emit(
-        &format!("$ {} {}", binary.display(), shell_words::join(&args)),
-        &mut on_line,
-    );
-
-    let mut child = match quiet_command(&binary)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            let msg = format!("Could not start Unison: {e}");
-            emit(&msg, &mut on_line);
-            return finish(RunStatus::Failed, None, msg);
-        }
-    };
-    handle.pid.store(child.id(), Ordering::SeqCst);
-
-    let (tx, rx) = mpsc::channel();
-    let readers = [
-        child.stdout.take().map(|s| {
-            let tx = tx.clone();
-            thread::spawn(move || pump(s, tx))
-        }),
-        child.stderr.take().map(|s| {
-            let tx = tx.clone();
-            thread::spawn(move || pump(s, tx))
-        }),
-    ];
-    drop(tx);
-
-    let mut summary: Option<String> = None;
-    let mut last_line = String::new();
-    for line in rx {
-        if is_progress_line(&line) || line.trim().is_empty() {
-            continue;
-        }
-        if is_summary_line(&line) {
-            summary = Some(tidy_summary(&line));
-        }
-        if !line.trim().is_empty() {
-            last_line = line.trim().to_string();
-        }
-        emit(&line, &mut on_line);
+        };
     }
-    for r in readers.into_iter().flatten() {
-        let _ = r.join();
-    }
-
-    let status = child.wait();
-    handle.pid.store(0, Ordering::SeqCst);
-    let code = status.as_ref().ok().and_then(|s| s.code());
-
-    let run_status = if handle.cancelled.load(Ordering::SeqCst) {
-        RunStatus::Cancelled
-    } else {
-        match code {
-            Some(0) => RunStatus::Success,
-            Some(1) => RunStatus::Skipped,
-            Some(2) => RunStatus::Partial,
-            _ => RunStatus::Failed,
-        }
-    };
-    let summary = match run_status {
-        RunStatus::Cancelled => "Cancelled".to_string(),
-        _ => summary.unwrap_or(last_line),
-    };
-    emit(
-        &format!("■ Finished: {summary} (exit code {})", code.map_or("none".into(), |c| c.to_string())),
-        &mut on_line,
-    );
-    finish(run_status, code, summary)
 }
 
 pub fn append_history(record: &RunRecord) -> anyhow::Result<()> {

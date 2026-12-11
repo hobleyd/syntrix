@@ -17,7 +17,14 @@ Bundle identifier: `au.com.sharpblue.syntrix`
   - macOS: a launchd agent per sync in `~/Library/LaunchAgents/au.com.sharpblue.syntrix.<id>.plist`
   - Linux: a systemd user timer `syntrix-<id>.timer` (`Persistent=true`), or crontab when systemd isn't available
   - Windows: a Task Scheduler task under `\Syntrix\` (runs late if the machine was off)
-- **Sync now** with live output and a Stop button. **History** of every run with its status and full log.
+- **Review changes** before anything is copied: Syntrix asks Unison for every pending change (without touching either
+  folder) and lists them as rows. Each row has **← To first**, **Skip** and **To second →** buttons and a plain-English
+  description of what will happen ("Delete from second folder", "Overwrite the first folder's changes", "Restore the file…").
+  Conflicts show both versions' dates and sizes, with a suggestion based on the sync's conflict rule. Filter, search and
+  bulk-set choices, then apply: only your choices are carried out (`unison -path … -force …`).
+- **Sync now** runs everything with the conflict rule, showing live progress: phase steps, each item's result
+  (done, conflict left alone, failed and why) and warnings, not raw text. The raw Unison output is still one click away.
+- **History** of every run (manual, reviewed and scheduled) with the same per-item results and the full log.
 - A run lock stops a manual and a scheduled run of the same sync overlapping.
 
 ## Requirements
@@ -76,9 +83,10 @@ ui/                 HTML/CSS/JS front end (no build step)
 src-tauri/src/
   main.rs           entry point; headless --run-profile mode
   lib.rs            Tauri commands
+  parse.rs          Unison output -> structured changes and events
   config.rs         syncs and settings
   unison.rs         finding Unison, building its arguments
-  runner.rs         running a sync, logs, history
+  runner.rs         sync / preview / apply runs, logs, history
   scheduler.rs      launchd / systemd / cron / Task Scheduler
   lock.rs           cross-process run locks
 ```

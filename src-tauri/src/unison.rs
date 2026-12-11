@@ -101,8 +101,9 @@ pub fn normalise_ignore(pattern: &str) -> Option<String> {
     }
 }
 
-/// Non-interactive arguments for one sync of `profile`.
-pub fn build_args(profile: &Profile) -> Result<Vec<String>> {
+/// Non-interactive arguments for one sync of `profile`. `with_policy` adds the
+/// profile's conflict rule (left out when the user has chosen directions themselves).
+pub fn build_args(profile: &Profile, with_policy: bool) -> Result<Vec<String>> {
     let root1 = profile.root1.trim().to_string();
     let root2 = profile.root2.trim().to_string();
     let mut args = vec![
@@ -114,6 +115,7 @@ pub fn build_args(profile: &Profile) -> Result<Vec<String>> {
         "text".into(),
     ];
     match profile.conflict {
+        _ if !with_policy => {}
         ConflictPolicy::Skip => {}
         ConflictPolicy::Newer => args.extend(["-prefer".into(), "newer".into()]),
         ConflictPolicy::Root1 => args.extend(["-prefer".into(), root1]),

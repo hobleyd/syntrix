@@ -213,3 +213,81 @@ dl.facts dd { margin: 0; word-break: break-all; }
 .toast.error { background: var(--bad); color: #fff; }
 @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* ---------- Changes: review and results ---------- */
+.activity { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+.activity .card-head { flex-wrap: wrap; }
+.activity-title { display: flex; align-items: center; gap: 10px; }
+.activity-title .big { font-size: 20px; line-height: 1; }
+
+.steps { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 2px 0 14px; font-size: 12.5px; }
+.step { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.step::after { content: "›"; margin-left: 6px; color: var(--border); }
+.step:last-child::after { content: none; }
+.step .mark { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--border); display: inline-grid; place-items: center; font-size: 10px; }
+.step.done { color: var(--text); }
+.step.done .mark { background: var(--ok); border-color: var(--ok); color: #fff; }
+.step.now { color: var(--text); font-weight: 600; }
+.step.now .mark { border-color: var(--accent); border-top-color: transparent; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.tally { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+
+.toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.toolbar .search { width: 220px; padding: 6px 10px; }
+.toolbar .spacer { flex: 1; }
+.filter { font: inherit; font-size: 12.5px; padding: 4px 11px; border-radius: 99px; border: 1px solid var(--border); background: var(--panel); color: var(--text); cursor: pointer; }
+.filter[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--text); font-weight: 600; }
+.filter .n { color: var(--muted); margin-left: 4px; font-weight: 500; }
+
+.changes { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.change { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 4px 12px; padding: 10px 12px; align-items: center; }
+.change + .change { border-top: 1px solid var(--border); }
+.change.is-conflict { background: color-mix(in srgb, var(--warn) 7%, var(--panel)); }
+.change.is-failed { background: color-mix(in srgb, var(--bad) 7%, var(--panel)); }
+.change .icon { color: var(--muted); display: grid; place-items: center; }
+.change .icon svg { width: 18px; height: 18px; }
+.change .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.change .path .dir { color: var(--muted); }
+.change .path .name { font-weight: 600; }
+.change .what { grid-column: 2 / -1; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 13px; }
+.change .what .effect { font-weight: 550; }
+.change .what .effect.destructive { color: var(--bad); }
+.change .what .reason { color: var(--muted); }
+.change .versions { grid-column: 2 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 4px; }
+.change .versions .newer { color: var(--text); font-weight: 600; }
+
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--panel); }
+.seg button { font: inherit; font-size: 12.5px; font-weight: 550; border: 0; background: none; color: var(--text); padding: 5px 11px; cursor: pointer; white-space: nowrap; }
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.seg button[aria-pressed="true"] { background: var(--on-accent-bg); color: #fff; }
+.seg button.skip[aria-pressed="true"] { background: var(--muted); color: var(--panel); }
+
+.outcome { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.outcome.done { color: var(--ok); }
+.outcome.conflict, .outcome.skipped { color: var(--warn); }
+.outcome.failed { color: var(--bad); }
+.outcome.pending { color: var(--muted); font-weight: 500; }
+.outcome.running { color: var(--accent); }
+.outcome.running::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: spin .8s linear infinite; }
+
+.review-foot { position: sticky; bottom: -40px; display: flex; gap: 12px; align-items: center; justify-content: flex-end; flex-wrap: wrap;
+  margin: 14px -20px -18px; padding: 14px 20px; border-top: 1px solid var(--border); background: var(--panel); border-radius: 0 0 var(--radius) var(--radius); }
+.review-foot .plan { margin-right: auto; color: var(--muted); }
+.review-foot .plan strong { color: var(--text); }
+.review-foot .plan .warn { color: var(--bad); font-weight: 600; }
+
+.messages { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.msg { border-radius: 8px; padding: 9px 12px; font-size: 13px; border: 1px solid var(--border); }
+.msg.info { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); }
+.msg.warning { background: color-mix(in srgb, var(--warn) 10%, var(--panel)); border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
+.msg.error { background: color-mix(in srgb, var(--bad) 9%, var(--panel)); border-color: color-mix(in srgb, var(--bad) 40%, var(--border)); }
+
+.raw { margin-top: 12px; }
+.raw summary { cursor: pointer; color: var(--muted); font-size: 12.5px; padding: 4px 0; }
+.raw .console { margin-top: 8px; }
+.in-step { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
+.in-step .tick { width: 34px; height: 34px; border-radius: 50%; background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); display: grid; place-items: center; font-size: 18px; font-weight: 700; }
+.more { padding: 10px 12px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--border); }
+.log-dialog .changes { max-height: 52vh; overflow: auto; }
