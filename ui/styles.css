@@ -254,8 +254,13 @@ dl.facts dd { margin: 0; word-break: break-all; }
 .change .what .effect { font-weight: 550; }
 .change .what .effect.destructive { color: var(--bad); }
 .change .what .reason { color: var(--muted); }
-.change .versions { grid-column: 2 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 4px; }
-.change .versions .newer { color: var(--text); font-weight: 600; }
+.change .compare { grid-column: 2 / -1; display: grid; grid-template-columns: max-content 1fr 1fr; gap: 3px 18px;
+  font-size: 12px; color: var(--muted); margin-top: 6px; padding: 8px 10px; background: var(--bg); border-radius: 6px; }
+.change .compare .h { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+.change .compare .k { color: var(--muted); }
+.change .compare .diff { color: var(--text); font-weight: 600; }
+.change .diff-tags { grid-column: 2 / -1; display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.change .diff-tags span { font-size: 11.5px; padding: 1px 8px; border-radius: 99px; background: var(--accent-soft); color: var(--text); }
 
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--panel); }
 .seg button { font: inherit; font-size: 12.5px; font-weight: 550; border: 0; background: none; color: var(--text); padding: 5px 11px; cursor: pointer; white-space: nowrap; }

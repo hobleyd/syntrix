@@ -48,6 +48,8 @@ pub struct Side {
     /// "2026-12-11 10:14:17"
     pub modified: Option<String>,
     pub size: Option<u64>,
+    /// Unix permissions as Unison prints them, e.g. "rw-r--r--".
+    pub perms: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -90,7 +92,7 @@ pub enum Phase {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     Phase { phase: Phase },
-    Change { change: Change },
+    Change { change: Box<Change> },
     Update { path: String, outcome: Outcome, reason: Option<String> },
     Message { message: Message },
 }
@@ -153,6 +155,11 @@ fn parse_detail_line(line: &str) -> Option<Side> {
         let mut words = rest.split_whitespace().skip_while(|w| *w != "size");
         words.next();
         side.size = words.next().and_then(|n| n.parse().ok());
+        // Permissions follow the size, e.g. "rw-r--r--" (Unison omits them on some systems).
+        side.perms = words
+            .next()
+            .filter(|w| w.len() >= 9 && w.chars().all(|c| "rwxstST-".contains(c)))
+            .map(String::from);
     }
     Some(side)
 }
@@ -233,13 +240,12 @@ impl Parser {
                 if let Some(side) = parse_detail_line(line) {
                     let c = &mut self.changes[i];
                     let target = if n == 0 { &mut c.first } else { &mut c.second };
-                    target.detail = side.detail;
-                    target.modified = side.modified;
-                    target.size = side.size;
+                    // Keep the short status from the change line; take everything else.
+                    *target = Side { status: std::mem::take(&mut target.status), ..side };
                     if n == 0 {
                         self.pending = Pending::Details(i, 1);
                     } else {
-                        out.push(Event::Change { change: self.changes[i].clone() });
+                        out.push(Event::Change { change: Box::new(self.changes[i].clone()) });
                     }
                     return out;
                 }
@@ -307,7 +313,7 @@ impl Parser {
                 }
             };
             self.pending = Pending::Details(i, 0);
-            out.push(Event::Change { change: self.changes[i].clone() });
+            out.push(Event::Change { change: Box::new(self.changes[i].clone()) });
             return out;
         }
 
@@ -343,7 +349,7 @@ impl Parser {
                 if let Some(&i) = self.index.get(&path) {
                     if self.changes[i].conflict {
                         self.changes[i].reason = reason;
-                        out.push(Event::Change { change: self.changes[i].clone() });
+                        out.push(Event::Change { change: Box::new(self.changes[i].clone()) });
                     }
                 }
             }
@@ -449,9 +455,13 @@ b            : absent
         assert_eq!(c.reason.as_deref(), Some("contents changed on both sides"));
         assert_eq!(c.second.modified.as_deref(), Some("2026-12-11 10:14:18"));
         assert_eq!(c.second.size, Some(7));
+        assert_eq!(c.second.perms.as_deref(), Some("rw-r--r--"));
         assert_eq!(p.changes[1].direction, Direction::ToFirst);
         assert_eq!(p.changes[1].second.status, "deleted");
         assert_eq!(p.changes[1].reason, None);
+        assert_eq!(p.changes[1].first.detail, "unchanged file");
+        assert_eq!(p.changes[1].second.detail, "deleted");
+        assert_eq!(p.changes[1].second.modified, None);
         assert_eq!(p.changes[2].path, "my file é.txt");
         assert_eq!(p.changes[2].direction, Direction::ToSecond);
     }

@@ -167,17 +167,84 @@ function pathHtml(path) {
     : `<span class="dir">${esc(path.slice(0, i + 1))}</span><span class="name">${esc(path.slice(i + 1))}</span>`;
 }
 
+const STATE = {
+  "new file": "New since last sync", "new dir": "New since last sync", "new link": "New since last sync",
+  "changed file": "Changed since last sync", "changed dir": "Changed since last sync", "changed link": "Changed since last sync",
+  "changed props": "Only permissions changed", "unchanged file": "Unchanged since last sync",
+  "unchanged dir": "Unchanged since last sync", "unchanged link": "Unchanged since last sync",
+  "deleted": "Deleted since last sync", "absent": "Not there"
+};
+
+/** "2026-12-11 10:14:17" (Unison, local time) -> Date */
+const parseStamp = (s) => (s ? new Date(s.replace(" ", "T")) : null);
+
+function fmtStamp(s) {
+  const d = parseStamp(s);
+  if (!d || isNaN(d)) return s ?? "";
+  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const today = new Date(), yest = new Date();
+  yest.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return `Today ${t}`;
+  if (d.toDateString() === yest.toDateString()) return `Yesterday ${t}`;
+  return `${d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })} ${t}`;
+}
+
+function fmtGap(ms) {
+  const s = Math.round(Math.abs(ms) / 1000);
+  if (s < 60) return plural(s, "second");
+  if (s < 3600) return plural(Math.round(s / 60), "minute");
+  if (s < 86400) return plural(Math.round(s / 3600), "hour");
+  return plural(Math.round(s / 86400), "day");
+}
+
+/** Short tags saying what differs between the two copies. */
+function differences(c) {
+  const a = c.first, b = c.second, out = [];
+  const present = (x) => x.modified || x.size != null;
+  if (!present(a) || !present(b)) return out;
+  if (a.size != null && b.size != null && a.size !== b.size) {
+    out.push(`Sizes differ by ${fmtSize(Math.abs(a.size - b.size))}`);
+  } else if (a.size === b.size && (a.detail.startsWith("changed file") || b.detail.startsWith("changed file") || a.detail.startsWith("new file"))) {
+    out.push("Same size, different contents");
+  }
+  const da = parseStamp(a.modified), db = parseStamp(b.modified);
+  if (da && db && +da !== +db) {
+    out.push(`${da > db ? "First" : "Second"} copy is ${fmtGap(da - db)} newer`);
+  }
+  if (a.perms && b.perms && a.perms !== b.perms) out.push(`Permissions differ (${a.perms} vs ${b.perms})`);
+  return out;
+}
+
+/** Side-by-side state, date, size and permissions of both copies. */
 function versionsHtml(c) {
-  if (!c.conflict) return "";
-  const desc = (s) => {
-    if (!s.modified) return esc(s.detail || s.status || "unchanged");
-    return `${esc(s.detail || s.status)} · ${esc(s.modified)}${s.size != null ? ` · ${fmtSize(s.size)}` : ""}`;
+  const a = c.first, b = c.second;
+  if (!a.detail && !b.detail) return "";
+  // f(side, otherSide) -> display string for that side.
+  const row = (label, f) => {
+    const va = f(a, b), vb = f(b, a);
+    if (!va && !vb) return "";
+    const cls = va !== vb ? "diff" : "";
+    return `<span class="k">${label}</span><span class="${cls}">${esc(va || "–")}</span><span class="${cls}">${esc(vb || "–")}</span>`;
   };
-  const a = c.first.modified || "", b = c.second.modified || "";
-  return `<div class="versions">
-    <div class="${a > b ? "newer" : ""}">First: ${desc(c.first)}${a > b ? " (newer)" : ""}</div>
-    <div class="${b > a ? "newer" : ""}">Second: ${desc(c.second)}${b > a ? " (newer)" : ""}</div>
-  </div>`;
+  const state = (x) => STATE[x.detail] ?? (x.detail || x.status);
+  const modified = (x, o) => {
+    if (!x.modified) return "";
+    const d = parseStamp(x.modified), od = parseStamp(o.modified);
+    return fmtStamp(x.modified) + (od && d > od ? " (newer)" : "");
+  };
+  const size = (x) => {
+    if (x.size == null || x.detail.includes("dir")) return "";
+    return x.size >= 1024 ? `${fmtSize(x.size)} (${x.size.toLocaleString()} bytes)` : fmtSize(x.size);
+  };
+  const tags = differences(c);
+  return `<div class="compare">
+    <span></span><span class="h">First folder</span><span class="h">Second folder</span>
+    ${row("State", state)}
+    ${row("Modified", modified)}
+    ${row("Size", size)}
+    ${row("Permissions", (x) => x.perms ?? "")}
+  </div>
+  ${tags.length ? `<div class="diff-tags">${tags.map((t) => `<span>${esc(t)}</span>`).join("")}</div>` : ""}`;
 }
 
 function messagesHtml(messages) {
@@ -425,6 +492,7 @@ function resultsListHtml(changes) {
       <span class="outcome ${c.outcome}">${OUTCOME[c.outcome]}</span>
       <div class="what"><span class="effect">${esc(c.outcome === "conflict" ? "Left alone: changed on both sides" : e.text)}</span>
         ${c.reason && c.outcome !== "done" ? `<span class="reason">${esc(c.reason)}</span>` : ""}</div>
+      ${versionsHtml(c)}
     </div>`;
   }).join("");
   const more = sorted.length > MAX_ROWS ? `<div class="more">…and ${sorted.length - MAX_ROWS} more. The full list is in the raw output.</div>` : "";
