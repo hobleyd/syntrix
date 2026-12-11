@@ -129,6 +129,18 @@ function kindOf(c) {
   return "file";
 }
 
+/** Which file properties differ between the copies, for "props" changes. With
+ * "Keep modification times" on, Unison counts the modification time as a property. */
+function propsWhat(c) {
+  const ta = parseStamp(c.first.modified), tb = parseStamp(c.second.modified);
+  const dates = ta && tb && +ta !== +tb;
+  const perms = c.first.perms && c.second.perms && c.first.perms !== c.second.perms;
+  if (dates && perms) return "modification time and permissions";
+  if (perms) return "permissions";
+  if (dates) return "modification time";
+  return "file properties";
+}
+
 /** What choosing `dir` does to change `c`. Returns { text, destructive }. */
 function effect(c, dir, past = false) {
   if (dir === "skip") {
@@ -147,7 +159,7 @@ function effect(c, dir, past = false) {
     if (to.status) return { text: `${v("Replace", "Replaced")} the ${toName}'s version`, destructive: true };
     return { text: `${v("Copy", "Copied")} new ${noun} to ${toName}` };
   }
-  if (f === "props") return { text: `${v("Update", "Updated")} permissions in ${toName}` };
+  if (f === "props") return { text: `${v("Copy", "Copied")} the ${propsWhat(c)} to ${toName}` };
   if (f === "changed") {
     if (to.status === "deleted") return { text: `${v("Restore", "Restored")} the ${noun} to ${toName} (it was deleted there)` };
     if (to.status) return { text: `${v("Overwrite", "Overwrote")} the ${toName}'s changes`, destructive: true };
@@ -156,7 +168,7 @@ function effect(c, dir, past = false) {
   // The source side is unchanged: this reverses the other side's change.
   if (to.status === "deleted") return { text: `${v("Restore", "Restored")} the ${noun} to ${toName}` };
   if (to.status.startsWith("new")) return { text: `${v("Remove", "Removed")} the new ${noun} from ${toName}`, destructive: true };
-  if (to.status === "props") return { text: `${v("Revert", "Reverted")} permissions in ${toName}`, destructive: true };
+  if (to.status === "props") return { text: `${v("Put back", "Put back")} the ${propsWhat(c)} in ${toName}` };
   return { text: `${v("Undo", "Undid")} the change in ${toName}`, destructive: true };
 }
 
@@ -170,13 +182,19 @@ function pathHtml(path) {
 const STATE = {
   "new file": "New since last sync", "new dir": "New since last sync", "new link": "New since last sync",
   "changed file": "Changed since last sync", "changed dir": "Changed since last sync", "changed link": "Changed since last sync",
-  "changed props": "Only permissions changed", "unchanged file": "Unchanged since last sync",
+  "changed props": "Date or permissions changed", "unchanged file": "Unchanged since last sync",
   "unchanged dir": "Unchanged since last sync", "unchanged link": "Unchanged since last sync",
   "deleted": "Deleted since last sync", "absent": "Not there"
 };
 
 /** "2026-12-11 10:14:17" (Unison, local time) -> Date */
-const parseStamp = (s) => (s ? new Date(s.replace(" ", "T")) : null);
+/** "2023-09-29 8:34:40" (Unison, local time; older records may lack zero-padding) -> Date or null */
+function parseStamp(s) {
+  const m = s?.match(/(\d{4})-(\d{1,2})-(\d{1,2})\D+(\d{1,2}):(\d{1,2}):(\d{1,2})/);
+  if (!m) return null;
+  const [y, mo, d, h, mi, se] = m.slice(1).map(Number);
+  return new Date(y, mo - 1, d, h, mi, se);
+}
 
 function fmtStamp(s) {
   const d = parseStamp(s);
@@ -194,7 +212,10 @@ function fmtGap(ms) {
   if (s < 60) return plural(s, "second");
   if (s < 3600) return plural(Math.round(s / 60), "minute");
   if (s < 86400) return plural(Math.round(s / 3600), "hour");
-  return plural(Math.round(s / 86400), "day");
+  const days = s / 86400;
+  if (days < 60) return plural(Math.round(days), "day");
+  if (days < 730) return plural(Math.round(days / 30.44), "month");
+  return plural(Math.round(days / 365.25), "year");
 }
 
 /** Short tags saying what differs between the two copies. */
@@ -207,6 +228,9 @@ function differences(c) {
   } else if (a.size === b.size && (a.detail.startsWith("changed file") || b.detail.startsWith("changed file") || a.detail.startsWith("new file"))) {
     out.push("Same size, different contents");
   }
+  // Unison only says "props" when the contents are unchanged since the last sync.
+  const contentUnchanged = (x) => /^(changed props|unchanged)/.test(x.detail);
+  if (contentUnchanged(a) && contentUnchanged(b)) out.push("Contents identical");
   const da = parseStamp(a.modified), db = parseStamp(b.modified);
   if (da && db && +da !== +db) {
     out.push(`${da > db ? "First" : "Second"} copy is ${fmtGap(da - db)} newer`);

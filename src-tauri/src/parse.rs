@@ -135,6 +135,18 @@ fn parse_change_line(line: &str) -> Option<(String, String, String, String)> {
     Some((left.trim().into(), arrow.into(), right.trim().into(), path.into()))
 }
 
+/// Zero-pads Unison's date and time ("2023-09-29", "8:34:40" -> "2023-09-29 08:34:40")
+/// so stamps sort and parse reliably.
+fn normalise_stamp(date: &str, time: &str) -> String {
+    let pad = |s: &str, sep: char| {
+        s.split(sep)
+            .map(|p| if p.len() == 1 { format!("0{p}") } else { p.to_string() })
+            .collect::<Vec<_>>()
+            .join(&sep.to_string())
+    };
+    format!("{} {}", pad(date, '-'), pad(time, ':'))
+}
+
 /// "a   : changed file   modified on 2026-12-11 at 10:14:17  size 6   rw-r--r--"
 fn parse_detail_line(line: &str) -> Option<Side> {
     let colon = line.find(" : ")?;
@@ -150,7 +162,7 @@ fn parse_detail_line(line: &str) -> Option<Side> {
     if let Some(rest) = rest {
         let mut words = rest.split_whitespace();
         if let (Some(date), Some("at"), Some(time)) = (words.next(), words.next(), words.next()) {
-            side.modified = Some(format!("{date} {time}"));
+            side.modified = Some(normalise_stamp(date, time));
         }
         let mut words = rest.split_whitespace().skip_while(|w| *w != "size");
         words.next();
@@ -436,6 +448,9 @@ b            : new file           modified on 2026-12-11 at 10:14:18  size 7    
          <=?=> deleted    delb.txt
 a            : unchanged file     modified on 2026-12-11 at 10:14:15  size 2         rw-r--r--
 b            : deleted
+props    <-?-> props      old photo.jpg
+a            : changed props      modified on 2023-09-29 at  8:34:40  size 230605    rw-rw-r--
+b            : changed props      modified on 2013-04-21 at 21:13:17  size 230605    rw-rw-r--
 new file <=?=>            my file é.txt
 a            : new file           modified on 2026-12-11 at 10:14:17  size 4         rw-r--r--
 b            : absent
@@ -449,7 +464,11 @@ b            : absent
         for l in PREVIEW.lines() {
             p.feed(l);
         }
-        assert_eq!(p.changes.len(), 3);
+        assert_eq!(p.changes.len(), 4);
+        let props = p.changes.iter().find(|c| c.path == "old photo.jpg").unwrap();
+        assert_eq!(props.first.modified.as_deref(), Some("2023-09-29 08:34:40"));
+        assert_eq!(props.second.modified.as_deref(), Some("2013-04-21 21:13:17"));
+        assert_eq!(props.first.perms.as_deref(), Some("rw-rw-r--"));
         let c = &p.changes[0];
         assert!(c.conflict);
         assert_eq!(c.reason.as_deref(), Some("contents changed on both sides"));
@@ -462,8 +481,8 @@ b            : absent
         assert_eq!(p.changes[1].first.detail, "unchanged file");
         assert_eq!(p.changes[1].second.detail, "deleted");
         assert_eq!(p.changes[1].second.modified, None);
-        assert_eq!(p.changes[2].path, "my file é.txt");
-        assert_eq!(p.changes[2].direction, Direction::ToSecond);
+        assert_eq!(p.changes[3].path, "my file é.txt");
+        assert_eq!(p.changes[3].direction, Direction::ToSecond);
     }
 
     #[test]
