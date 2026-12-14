@@ -42,11 +42,14 @@ Bundle identifier: `au.com.sharpblue.syntrix`
   keywords can't be written, that photo is left alone and the run says why.
   A choice applies to every other photo with the same keyword difference: only the keywords that differ count, so
   Disey vs Diane matches whatever else the photos share, either way round. This includes photos compared later. Photos whose keywords you picked on their own row keep that choice.
+- **Clear choices**: a change offers Keep first, Skip or Keep second. When the item exists on only one side, the
+  buttons say what happens instead: Copy to first / Delete from second (or Copy to second / Delete from first).
 - **Hide what's decided**: the eye icon on a change hides it, and every other change decided the same way (same
   suggestion rule, same choice, same kind of change on each side), so the list shrinks to what still needs a look.
   Hidden changes keep their choice and are applied with the rest, but bulk buttons skip them. Changing a row so it
   matches a hidden group hides it too. "Show hidden changes" brings them all back. The list shows 400 changes at a
-  time, not counting hidden ones; "Show more" and "Show all" reveal the rest.
+  time, not counting hidden ones; "Show more" and "Show all" reveal the rest. While anything is hidden, photos still
+  waiting for their tag comparison stay out of the list, and each appears once compared unless it matches what you hid.
 - **Sync now** runs everything with the conflict rule, showing live progress: phase steps, each item's result
   (done, conflict left alone, failed and why) and warnings, not raw text. The raw Unison output is still one click away.
 - **History** of every run (manual, reviewed and scheduled) with the same per-item results and the full log.

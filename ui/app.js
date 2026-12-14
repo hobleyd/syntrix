@@ -546,16 +546,35 @@ function reviewCounts(review) {
   return n;
 }
 
-/** The rows in the list: matching the filter and search, and not hidden. */
-function visibleIndexes(review) {
+/**
+ * Whether row i is a photo conflict still waiting for its tag comparison. Its
+ * suggestion, and so whether it belongs to a hidden group, isn't known yet.
+ */
+function awaitingCompare(review, i) {
+  const a = review.auto;
+  if (!a || a.done >= a.total) return false;
+  const c = review.changes[i];
+  const m = review.meta[i];
+  return c.conflict && canCompareMetadata(c) && !m?.result && !m?.error;
+}
+
+/**
+ * The rows in the list: matching the filter and search, and not hidden. While
+ * anything is hidden, photos still being compared are left out until their
+ * comparison says whether they're hidden too, so they don't flash up and vanish.
+ * `out.waiting` gets how many were left out for that reason.
+ */
+function visibleIndexes(review, out = {}) {
   const q = review.query.trim().toLowerCase();
   const hiding = review.collapsed.size > 0;
+  out.waiting = 0;
   return review.changes
     .map((c, i) => i)
     .filter((i) => {
       const c = review.changes[i];
       const d = review.choice[i];
       if (q && !c.path.toLowerCase().includes(q)) return false;
+      if (hiding && awaitingCompare(review, i)) { out.waiting++; return false; }
       if (hiding && review.collapsed.has(ruleKey(review, i))) return false;
       switch (review.filter) {
         case "conflicts": return c.conflict;
@@ -599,15 +618,20 @@ function collapsedInfoHtml(review, counts = ruleCounts(review)) {
     <button type="button" class="btn btn-sm" data-action="unfold-all">Show hidden changes</button></span>`;
 }
 
-/** Re-renders the list and the hidden count, leaving the footer and toolbars alone. */
-function refreshReviewList(review) {
-  const list = $("#review-list");
-  if (list) list.outerHTML = reviewListHtml(review);
-  const info = $("#collapsed-info");
-  if (info) info.outerHTML = collapsedInfoHtml(review);
+/**
+ * The labels of a row's two direction buttons. When the item exists on only
+ * one side, "keep" is ambiguous, so they say what happens: copy it across, or
+ * delete it from the side that has it.
+ */
+function choiceLabels(c) {
+  const present = (x) => (x.detail ? !ABSENT.has(x.detail) : null);
+  const a = present(c.first), b = present(c.second);
+  if (a === true && b === false) return { to_second: "Copy to second", to_first: "Delete from first" };
+  if (a === false && b === true) return { to_second: "Delete from second", to_first: "Copy to first" };
+  return { to_second: "Keep first", to_first: "Keep second" };
 }
 
-function reviewRowHtml(review, i, counts = ruleCounts(review)) {
+function reviewRowHtml(review, i) {
   const c = review.changes[i];
   const d = review.choice[i];
   const e = effect(c, d);
@@ -616,15 +640,14 @@ function reviewRowHtml(review, i, counts = ruleCounts(review)) {
   const key = ruleKey(review, i);
   // A row can become hidden while on screen (a background rule changed it): drop it.
   if (review.collapsed.has(key)) return "";
-  const others = (counts.get(key) ?? 1) - 1;
-  const toggleTitle = others ? `Hide this and ${plural(others, "other change")} like it` : "Hide this change";
+  const toggleTitle = "Hide this and every change like it";
   return `<div class="change ${c.conflict ? "is-conflict" : ""}" id="row-${i}" data-rule="${esc(key)}">
     <span class="icon">${ICONS[kindOf(c)]}</span>
     <span class="path" title="${esc(c.path)}">${pathHtml(c.path)}</span>
     <span class="seg" role="group" aria-label="What to do with ${esc(c.path)}">
-      ${btn("to_second", "Keep first", effect(c, "to_second").text)}
+      ${btn("to_second", choiceLabels(c).to_second, effect(c, "to_second").text)}
       ${btn("skip", "Skip", effect(c, "skip").text)}
-      ${btn("to_first", "Keep second", effect(c, "to_first").text)}
+      ${btn("to_first", choiceLabels(c).to_first, effect(c, "to_first").text)}
     </span>
     <div class="what">
       <button type="button" class="fold" data-action="fold" data-i="${i}" title="${esc(toggleTitle)}" aria-label="${esc(toggleTitle)}">${FOLD_ICON}</button>
@@ -707,6 +730,7 @@ function refreshReviewRow(id, review, i) {
   const row = $(`#row-${i}`);
   if (row) row.outerHTML = reviewRowHtml(review, i);
   if ($("#review-foot")) refreshReview();
+  scheduleListSync(review);
 }
 
 async function runMetadataCompare(id, review, i) {
@@ -979,21 +1003,80 @@ function autoProgressHtml(review) {
   return `<span id="auto-progress" class="small"><span class="outcome running"></span> Comparing photo tags for conflicts: ${a.done} of ${a.total}…</span>`;
 }
 
-function reviewListHtml(review) {
-  const idx = visibleIndexes(review);
-  const limit = review.limit ?? MAX_ROWS;
-  if (!idx.length) {
-    const why = review.collapsed.size && !review.query.trim() && review.filter === "all"
-      ? "Everything left is hidden: nothing else needs a look." : "Nothing matches.";
-    return `<div class="changes" id="review-list"><div class="more">${why}</div></div>`;
+/** The rows to show (in order) and what the list footer says. */
+function reviewListPlan(review) {
+  const info = {};
+  const idx = visibleIndexes(review, info);
+  const shown = idx.slice(0, review.limit ?? MAX_ROWS);
+  const rest = idx.length - shown.length;
+  const parts = [];
+  if (!idx.length && !info.waiting) {
+    parts.push(review.collapsed.size && !review.query.trim() && review.filter === "all"
+      ? "Everything left is hidden: nothing else needs a look." : "Nothing matches.");
   }
-  const counts = ruleCounts(review);
-  const rows = idx.slice(0, limit).map((i) => reviewRowHtml(review, i, counts)).join("");
-  const rest = idx.length - limit;
-  const more = rest > 0 ? `<div class="more">Showing ${limit} of ${idx.length}.
-    <button type="button" class="btn btn-sm" data-action="more-rows">Show ${Math.min(rest, MAX_ROWS)} more</button>
-    ${rest > MAX_ROWS ? `<button type="button" class="btn btn-sm" data-action="all-rows">Show all ${idx.length}</button>` : ""}</div>` : "";
-  return `<div class="changes" id="review-list">${rows}${more}</div>`;
+  if (rest > 0) {
+    parts.push(`Showing ${shown.length} of ${idx.length}.
+      <button type="button" class="btn btn-sm" data-action="more-rows">Show ${Math.min(rest, MAX_ROWS)} more</button>
+      ${rest > MAX_ROWS ? `<button type="button" class="btn btn-sm" data-action="all-rows">Show all ${idx.length}</button>` : ""}`);
+  }
+  if (info.waiting) {
+    parts.push(`<span class="muted">${plural(info.waiting, "more photo")} still being compared. Each appears here
+      once its tags are compared, unless it matches something you've hidden.</span>`);
+  }
+  return { shown, footer: parts.join(" ") };
+}
+
+function reviewListHtml(review) {
+  const { shown, footer } = reviewListPlan(review);
+  const rows = shown.map((i) => reviewRowHtml(review, i)).join("");
+  return `<div class="changes" id="review-list">${rows}<div class="more" id="review-more" ${footer ? "" : "hidden"}>${footer}</div></div>`;
+}
+
+/**
+ * Brings the list on screen in line with the plan without rebuilding it: rows
+ * that left are removed, rows that now belong are inserted in order, and rows
+ * that stay are untouched (so a click in progress on one isn't lost).
+ * Batched: background comparisons finish many times a second.
+ */
+function scheduleListSync(review) {
+  if (review.syncTimer) return;
+  review.syncTimer = setTimeout(() => {
+    review.syncTimer = null;
+    if (S.reviews.get(S.view.id) !== review) return;
+    syncReviewList(review);
+  }, 300);
+}
+
+function syncReviewList(review) {
+  const list = $("#review-list");
+  const more = $("#review-more");
+  if (!list || !more) return;
+  const { shown, footer } = reviewListPlan(review);
+  const want = new Set(shown);
+  const existing = new Map();
+  for (const el of list.querySelectorAll(":scope > .change")) {
+    const i = Number(el.id.slice(4));
+    if (want.has(i)) existing.set(i, el);
+    else el.remove();
+  }
+  let prev = null;
+  for (const i of shown) {
+    let el = existing.get(i);
+    if (!el) {
+      const t = document.createElement("template");
+      t.innerHTML = reviewRowHtml(review, i);
+      el = t.content.firstElementChild;
+      if (!el) continue;
+    }
+    const at = prev ? prev.nextElementSibling : list.firstElementChild;
+    if (at !== el) list.insertBefore(el, at);
+    prev = el;
+  }
+  if (more.innerHTML !== footer) more.innerHTML = footer;
+  more.hidden = !footer;
+  const info = $("#collapsed-info");
+  const infoHtml = collapsedInfoHtml(review);
+  if (info && info.outerHTML !== infoHtml) info.outerHTML = infoHtml;
 }
 
 function reviewPlanHtml(n) {
@@ -1071,9 +1154,6 @@ function refreshReview(all = false) {
   // comparisons finish would swallow clicks (mousedown and mouseup must land
   // on the same element).
   const n = reviewCounts(review);
-  const info = $("#collapsed-info");
-  const infoHtml = collapsedInfoHtml(review);
-  if (info && info.outerHTML !== infoHtml) info.outerHTML = infoHtml;
   const applying = n.to_second + n.to_first;
   const plan = $("#review-plan");
   const html = reviewPlanHtml(n);
@@ -1274,6 +1354,7 @@ document.addEventListener("click", async (e) => {
       review.touched[i] = true;
       $(`#row-${i}`).outerHTML = reviewRowHtml(review, i);
       refreshReview();
+      scheduleListSync(review);
       break;
     }
     case "compare-meta": compareMetadata(Number(el.dataset.i)); break;
@@ -1294,11 +1375,11 @@ document.addEventListener("click", async (e) => {
         const kj = keywordClash(c, review.meta[j]);
         if (kj && clashSignature(kj) === sig && followKeywordDecision(review, j)) changed.push(j);
       });
-      const counts = ruleCounts(review);
       for (const j of changed) {
         const row = $(`#row-${j}`);
-        if (row) row.outerHTML = reviewRowHtml(review, j, counts);
+        if (row) row.outerHTML = reviewRowHtml(review, j);
       }
+      scheduleListSync(review);
       if (changed.length > 1) toast(`Applied to ${plural(changed.length - 1, "other photo")} with the same keyword difference.`);
       refreshReview();
       break;
@@ -1306,19 +1387,19 @@ document.addEventListener("click", async (e) => {
     case "fold":
       // Hides this row and every row like it; the rows after them move up.
       review.collapsed.add(ruleKey(review, Number(el.dataset.i)));
-      refreshReviewList(review);
+      syncReviewList(review);
       break;
     case "unfold-all":
       review.collapsed.clear();
-      refreshReviewList(review);
+      syncReviewList(review);
       break;
     case "more-rows":
       review.limit = (review.limit ?? MAX_ROWS) + MAX_ROWS;
-      refreshReviewList(review);
+      syncReviewList(review);
       break;
     case "all-rows":
       review.limit = Infinity;
-      refreshReviewList(review);
+      syncReviewList(review);
       break;
     case "bulk": {
       for (const i of visibleIndexes(review)) {
