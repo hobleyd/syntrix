@@ -595,6 +595,11 @@ const FOLD_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
  */
 function ruleKey(review, i) {
   const c = review.changes[i];
+  // First sync, an item on one side only (not a conflict): Unison can't tell
+  // new from deleted, so the decision is all that matters. After a sync, its
+  // new/deleted status is real and stays part of the key.
+  const side = review.firstSync && !c.conflict && oneSidedOn(c);
+  if (side) return ["one-sided", side, review.choice[i]].join("|");
   const props = c.first.status === "props" || c.second.status === "props" ? propsWhat(c) : "";
   return [review.rule[i] ?? "", review.kw[i] ?? "", c.conflict ? "conflict" : "", review.choice[i], kindOf(c),
     c.first.status, c.second.status, props].join("|");
@@ -624,11 +629,43 @@ function collapsedInfoHtml(review, counts = ruleCounts(review)) {
  * delete it from the side that has it.
  */
 function choiceLabels(c) {
+  const side = oneSidedOn(c);
+  if (side === "first") return { to_second: "Copy to second", to_first: "Delete from first" };
+  if (side === "second") return { to_second: "Delete from second", to_first: "Copy to first" };
+  return { to_second: "Keep first", to_first: "Keep second" };
+}
+
+/** "first" or "second" when the item exists on that side only, else null. */
+function oneSidedOn(c) {
   const present = (x) => (x.detail ? !ABSENT.has(x.detail) : null);
   const a = present(c.first), b = present(c.second);
-  if (a === true && b === false) return { to_second: "Copy to second", to_first: "Delete from first" };
-  if (a === false && b === true) return { to_second: "Delete from second", to_first: "Copy to first" };
-  return { to_second: "Keep first", to_first: "Keep second" };
+  if (a === true && b === false) return "first";
+  if (a === false && b === true) return "second";
+  return null;
+}
+
+/**
+ * First sync only (no Unison archive, so every one-sided file looks new and
+ * nothing says whether it was really added or deleted): hiding a one-sided
+ * change applies its decision (e.g. Delete from second) to every other
+ * non-conflict change that exists only on the same side, so the whole group is
+ * decided and hidden together. Rows the user set by hand keep their own choice.
+ * After a sync, Unison's suggestions for these are reliable and are left alone.
+ * Returns how many rows changed.
+ */
+function spreadOneSidedDecision(review, i) {
+  const c = review.changes[i];
+  const side = review.firstSync && !c.conflict && oneSidedOn(c);
+  if (!side) return 0;
+  const dir = review.choice[i];
+  let n = 0;
+  review.changes.forEach((cj, j) => {
+    if (j === i || cj.conflict || review.touched[j] || review.choice[j] === dir) return;
+    if (oneSidedOn(cj) !== side) return;
+    review.choice[j] = dir;
+    n++;
+  });
+  return n;
 }
 
 function reviewRowHtml(review, i) {
@@ -1384,11 +1421,18 @@ document.addEventListener("click", async (e) => {
       refreshReview();
       break;
     }
-    case "fold":
+    case "fold": {
       // Hides this row and every row like it; the rows after them move up.
-      review.collapsed.add(ruleKey(review, Number(el.dataset.i)));
+      const i = Number(el.dataset.i);
+      const spread = spreadOneSidedDecision(review, i);
+      review.collapsed.add(ruleKey(review, i));
       syncReviewList(review);
+      if (spread) {
+        refreshReview();
+        toast(`${choiceLabels(review.changes[i])[review.choice[i]] ?? "Skip"}: also set for ${plural(spread, "other change")} like it, now hidden too.`);
+      }
       break;
+    }
     case "unfold-all":
       review.collapsed.clear();
       syncReviewList(review);
@@ -1552,6 +1596,7 @@ listen("sync-finished", async ({ payload }) => {
         touched: {},   // rows the user chose by hand: never overridden
         notes: {},     // why Syntrix changed a row's suggestion
         rule: {},      // which of Syntrix's rules made that suggestion
+        firstSync: record.first_sync,   // Unison has no archive yet: one-sided items may be new or deleted
         kw: {},        // "both": merge both copies' keywords into the kept copy
         kwByHand: {},  // rows whose keyword option the user picked on that row
         kwFrom: {},    // rows following another row's keyword choice: that row's path

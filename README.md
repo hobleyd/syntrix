@@ -44,6 +44,10 @@ Bundle identifier: `au.com.sharpblue.syntrix`
   Disey vs Diane matches whatever else the photos share, either way round. This includes photos compared later. Photos whose keywords you picked on their own row keep that choice.
 - **Clear choices**: a change offers Keep first, Skip or Keep second. When the item exists on only one side, the
   buttons say what happens instead: Copy to first / Delete from second (or Copy to second / Delete from first).
+  On a first sync (Unison has no record of these folders yet, so it can't tell a new file from one deleted on the
+  other side), hiding one of these applies its choice to every other change that exists only on the same side
+  (conflicts and changes you set by hand excepted) and hides them all, so one decision covers the lot. After a sync,
+  Unison knows which items are new and which were deleted, and its suggestions are left as they are.
 - **Hide what's decided**: the eye icon on a change hides it, and every other change decided the same way (same
   suggestion rule, same choice, same kind of change on each side), so the list shrinks to what still needs a look.
   Hidden changes keep their choice and are applied with the rest, but bulk buttons skip them. Changing a row so it

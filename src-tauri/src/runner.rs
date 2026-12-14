@@ -65,6 +65,9 @@ pub struct RunRecord {
     pub changes_total: usize,
     #[serde(default)]
     pub messages: Vec<Message>,
+    /// Unison had never synced these folders before this run (no archive).
+    #[serde(default)]
+    pub first_sync: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -479,6 +482,7 @@ pub fn run(
         changes,
         changes_total,
         messages: parser.messages,
+        first_sync: parser.first_sync,
     }
 }
 

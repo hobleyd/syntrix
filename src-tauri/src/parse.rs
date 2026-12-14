@@ -113,6 +113,9 @@ pub struct Parser {
     preview: bool,
     pub changes: Vec<Change>,
     pub messages: Vec<Message>,
+    /// Unison had no archive for these roots: it has never synced them, so it
+    /// can't tell a file new on one side from one deleted on the other.
+    pub first_sync: bool,
     index: HashMap<String, usize>,
     pending: Pending,
 }
@@ -198,6 +201,7 @@ impl Parser {
             preview,
             changes: vec![],
             messages: vec![],
+            first_sync: false,
             index: HashMap::new(),
             pending: Pending::None,
         }
@@ -339,6 +343,7 @@ impl Parser {
         } else if t.starts_with("Saving synchronizer state") {
             out.push(Event::Phase { phase: Phase::Saving });
         } else if t.starts_with("Warning: No archive files were found") {
+            self.first_sync = true;
             self.message(
                 Level::Info,
                 "First sync of these folders: Unison is comparing everything, so this run may take longer. \
@@ -530,6 +535,7 @@ Synchronization incomplete at 10:15:11  (2 items transferred, 1 skipped, 1 faile
         p.feed("Warning: No archive files were found for these roots, whose canonical names are:");
         p.feed("Fatal error: Server: Filesystem problem:");
         p.feed("cannot open /nope");
+        assert!(p.first_sync);
         assert_eq!(p.messages[0].level, Level::Info);
         assert_eq!(p.messages[1].level, Level::Error);
         assert_eq!(p.messages[1].text, "Server: Filesystem problem: cannot open /nope");
