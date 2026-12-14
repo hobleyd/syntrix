@@ -546,14 +546,17 @@ function reviewCounts(review) {
   return n;
 }
 
+/** The rows in the list: matching the filter and search, and not hidden. */
 function visibleIndexes(review) {
   const q = review.query.trim().toLowerCase();
+  const hiding = review.collapsed.size > 0;
   return review.changes
     .map((c, i) => i)
     .filter((i) => {
       const c = review.changes[i];
       const d = review.choice[i];
       if (q && !c.path.toLowerCase().includes(q)) return false;
+      if (hiding && review.collapsed.has(ruleKey(review, i))) return false;
       switch (review.filter) {
         case "conflicts": return c.conflict;
         case "to_second": case "to_first": case "skip": return d === review.filter;
@@ -562,7 +565,8 @@ function visibleIndexes(review) {
     });
 }
 
-const FOLD_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+// Eye with a line through it: hide.
+const FOLD_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 5.1A10 10 0 0 1 12 5c5 0 8.5 4.3 9.5 7a13 13 0 0 1-2.6 3.8M6.6 6.6C4.4 8 3 10.2 2.5 12c1 2.7 4.5 7 9.5 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></svg>';
 
 /**
  * What decides a row: the Syntrix rule behind its suggestion (if any), whether
@@ -591,18 +595,16 @@ function collapsedInfoHtml(review, counts = ruleCounts(review)) {
   let n = 0;
   for (const k of review.collapsed) n += counts.get(k) ?? 0;
   if (!n) return `<span id="collapsed-info"></span>`;
-  return `<span id="collapsed-info" class="small"><span class="muted">${plural(n, "change")} with details hidden.</span>
-    <button type="button" class="btn btn-sm" data-action="unfold-all">Show all details</button></span>`;
+  return `<span id="collapsed-info" class="small"><span class="muted">${plural(n, "change")} hidden.</span>
+    <button type="button" class="btn btn-sm" data-action="unfold-all">Show hidden changes</button></span>`;
 }
 
-/** Re-renders the rows on screen whose rule key is one of `keys`. */
-function refreshRowsWithKeys(review, keys) {
-  const counts = ruleCounts(review);
-  document.querySelectorAll("#review-list .change[data-rule]").forEach((row) => {
-    if (keys.has(row.dataset.rule)) row.outerHTML = reviewRowHtml(review, Number(row.id.slice(4)), counts);
-  });
+/** Re-renders the list and the hidden count, leaving the footer and toolbars alone. */
+function refreshReviewList(review) {
+  const list = $("#review-list");
+  if (list) list.outerHTML = reviewListHtml(review);
   const info = $("#collapsed-info");
-  if (info) info.outerHTML = collapsedInfoHtml(review, counts);
+  if (info) info.outerHTML = collapsedInfoHtml(review);
 }
 
 function reviewRowHtml(review, i, counts = ruleCounts(review)) {
@@ -612,11 +614,11 @@ function reviewRowHtml(review, i, counts = ruleCounts(review)) {
   const btn = (dir, label, title) =>
     `<button type="button" class="${dir === "skip" ? "skip" : ""}" data-action="choose" data-i="${i}" data-dir="${dir}" aria-pressed="${d === dir}" title="${esc(title)}">${label}</button>`;
   const key = ruleKey(review, i);
-  const hidden = review.collapsed.has(key);
+  // A row can become hidden while on screen (a background rule changed it): drop it.
+  if (review.collapsed.has(key)) return "";
   const others = (counts.get(key) ?? 1) - 1;
-  const like = others ? ` of this and ${plural(others, "other change")} like it` : "";
-  const toggleTitle = `${hidden ? "Show" : "Hide"} the details${like}`;
-  return `<div class="change ${c.conflict ? "is-conflict" : ""} ${hidden ? "collapsed" : ""}" id="row-${i}" data-rule="${esc(key)}">
+  const toggleTitle = others ? `Hide this and ${plural(others, "other change")} like it` : "Hide this change";
+  return `<div class="change ${c.conflict ? "is-conflict" : ""}" id="row-${i}" data-rule="${esc(key)}">
     <span class="icon">${ICONS[kindOf(c)]}</span>
     <span class="path" title="${esc(c.path)}">${pathHtml(c.path)}</span>
     <span class="seg" role="group" aria-label="What to do with ${esc(c.path)}">
@@ -625,11 +627,10 @@ function reviewRowHtml(review, i, counts = ruleCounts(review)) {
       ${btn("to_first", "Keep second", effect(c, "to_first").text)}
     </span>
     <div class="what">
-      <button type="button" class="fold" data-action="fold" data-i="${i}" aria-expanded="${!hidden}" title="${esc(toggleTitle)}" aria-label="${esc(toggleTitle)}">${FOLD_ICON}</button>
+      <button type="button" class="fold" data-action="fold" data-i="${i}" title="${esc(toggleTitle)}" aria-label="${esc(toggleTitle)}">${FOLD_ICON}</button>
       ${c.conflict ? `<span class="outcome conflict">Conflict</span>` : ""}
       <span class="effect ${e.destructive ? "destructive" : ""}">${esc(e.text)}</span>
       ${c.conflict && c.reason ? `<span class="reason">${esc(c.reason)}</span>` : ""}
-      ${hidden ? `<span class="muted small">Details hidden${others ? `, as for ${plural(others, "other change")} like it` : ""}</span>` : ""}
     </div>
     ${review.notes?.[i] ? `<div class="note ${review.rule[i] === "keyword-clash" && !keywordPick(review, i) ? "ask" : ""}">${esc(review.notes[i])}</div>` : ""}
     ${keywordPickHtml(review, i)}
@@ -980,10 +981,18 @@ function autoProgressHtml(review) {
 
 function reviewListHtml(review) {
   const idx = visibleIndexes(review);
-  if (!idx.length) return `<div class="changes"><div class="more">Nothing matches.</div></div>`;
+  const limit = review.limit ?? MAX_ROWS;
+  if (!idx.length) {
+    const why = review.collapsed.size && !review.query.trim() && review.filter === "all"
+      ? "Everything left is hidden: nothing else needs a look." : "Nothing matches.";
+    return `<div class="changes" id="review-list"><div class="more">${why}</div></div>`;
+  }
   const counts = ruleCounts(review);
-  const rows = idx.slice(0, MAX_ROWS).map((i) => reviewRowHtml(review, i, counts)).join("");
-  const more = idx.length > MAX_ROWS ? `<div class="more">Showing ${MAX_ROWS} of ${idx.length}. Search or filter to see the rest; hidden changes keep their current choice.</div>` : "";
+  const rows = idx.slice(0, limit).map((i) => reviewRowHtml(review, i, counts)).join("");
+  const rest = idx.length - limit;
+  const more = rest > 0 ? `<div class="more">Showing ${limit} of ${idx.length}.
+    <button type="button" class="btn btn-sm" data-action="more-rows">Show ${Math.min(rest, MAX_ROWS)} more</button>
+    ${rest > MAX_ROWS ? `<button type="button" class="btn btn-sm" data-action="all-rows">Show all ${idx.length}</button>` : ""}</div>` : "";
   return `<div class="changes" id="review-list">${rows}${more}</div>`;
 }
 
@@ -1294,19 +1303,23 @@ document.addEventListener("click", async (e) => {
       refreshReview();
       break;
     }
-    case "fold": {
-      const key = ruleKey(review, Number(el.dataset.i));
-      if (review.collapsed.has(key)) review.collapsed.delete(key);
-      else review.collapsed.add(key);
-      refreshRowsWithKeys(review, new Set([key]));
+    case "fold":
+      // Hides this row and every row like it; the rows after them move up.
+      review.collapsed.add(ruleKey(review, Number(el.dataset.i)));
+      refreshReviewList(review);
       break;
-    }
-    case "unfold-all": {
-      const keys = new Set(review.collapsed);
+    case "unfold-all":
       review.collapsed.clear();
-      refreshRowsWithKeys(review, keys);
+      refreshReviewList(review);
       break;
-    }
+    case "more-rows":
+      review.limit = (review.limit ?? MAX_ROWS) + MAX_ROWS;
+      refreshReviewList(review);
+      break;
+    case "all-rows":
+      review.limit = Infinity;
+      refreshReviewList(review);
+      break;
     case "bulk": {
       for (const i of visibleIndexes(review)) {
         if (el.dataset.dir === "suggested") {
