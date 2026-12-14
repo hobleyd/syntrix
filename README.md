@@ -32,13 +32,16 @@ Bundle identifier: `au.com.sharpblue.syntrix`
 - **Added keywords**: when a photo's two copies have the same image and one copy's keywords (XMP `dc:subject` and
   IPTC Keywords) include all of the other's plus more, Syntrix suggests keeping that copy, since tags were added to it.
   The row names the new keywords and any other fields of the overwritten copy that will be replaced or removed.
+- **Comma-separated keywords**: when one copy stores its keywords as a single comma-separated keyword
+  ("Diane, David, Maya") and the other has them as separate keywords, Syntrix suggests keeping the copy with separate
+  keywords. The row names any keyword from the string that the kept copy doesn't have.
 - **Keywords changed on both sides**: when a photo's copies have the same image but each has keywords the other lacks
   (say "Diane" on one and "Disey" on the other), the row asks which keywords to keep: the first folder's, the second
   folder's, or both. With **Both**, Syntrix writes the combined keywords into the kept copy (XMP `dc:subject`, and IPTC
   Keywords if the file has them; nothing else in the file changes) and then copies it over the other. JPEG only. If the
   keywords can't be written, that photo is left alone and the run says why.
-  A choice applies to every other photo with the same keyword difference (either way round: Diane/Disey matches
-  Disey/Diane), including photos compared later. Photos whose keywords you picked on their own row keep that choice.
+  A choice applies to every other photo with the same keyword difference: only the keywords that differ count, so
+  Disey vs Diane matches whatever else the photos share, either way round. This includes photos compared later. Photos whose keywords you picked on their own row keep that choice.
 - **Hide alike details**: the chevron on a change hides its details, and those of every other change decided the
   same way: same suggestion rule, same choice, same kind of change on each side. Whatever differs stays open, so
   what's left is what needs a look. Changing a hidden row's choice shows it again; "Show all details" undoes it all.

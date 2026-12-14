@@ -730,8 +730,51 @@ async function compareMetadata(i) {
 /** The suggestion rules that need a photo's metadata comparison. */
 function applyPhotoRules(review, i, m) {
   applyOlderDateRule(review, i, m);
+  if (applyJoinedKeywordsRule(review, i, m)) return;
   applyAddedKeywordsRule(review, i, m);
   applyKeywordClashRule(review, i, m);
+}
+
+/** Names of the fields (other than keywords) that the `lose` copy has and will lose or have replaced. */
+function replacedFields(r, lose) {
+  return [...new Set(r.differences
+    .filter((d) => d.tag !== "dc:subject" && d[lose] != null)
+    .map((d) => FIELD_NAMES[d.tag] || d.tag))];
+}
+
+/**
+ * Rule: one copy stores its keywords as a comma-separated string inside a
+ * single keyword ("Diane, David, Maya") and the other has separate keywords.
+ * Keep the copy with separate keywords. The note names any keyword from the
+ * joined string that the kept copy doesn't have.
+ */
+function applyJoinedKeywordsRule(review, i, m) {
+  const c = review.changes[i];
+  const r = m?.result;
+  if (!c.conflict || !r || r.first.error || r.second.error) return false;
+  if (r.identical || r.same_image !== true) return false;
+  const joined = (ws) => ws.some((k) => k.includes(","));
+  const a = r.first.keywords, b = r.second.keywords;
+  let keep, lose;
+  if (joined(b) && !joined(a) && a.length) [keep, lose] = ["first", "second"];
+  else if (joined(a) && !joined(b) && b.length) [keep, lose] = ["second", "first"];
+  else return false;
+  const kept = r[keep].keywords;
+  const strings = r[lose].keywords.filter((k) => k.includes(","));
+  const dropped = r[lose].keywords.flatMap((k) => k.split(",")).map((k) => k.trim())
+    .filter((k) => k && !kept.includes(k));
+  const q = (ws) => ws.map((k) => `"${k}"`).join(", ");
+  let why = `Suggested: keep the ${SIDE[keep]}'s copy. It has separate keywords; the ${SIDE[lose]}'s copy ` +
+    `stores them as ${strings.length === 1 ? "one comma-separated keyword" : "comma-separated keywords"} (${q(strings)}).`;
+  if (dropped.length) why += ` Only the ${SIDE[lose]}'s copy has ${q(dropped)}, which won't be kept.`;
+  const others = replacedFields(r, lose);
+  if (others.length) why += ` The ${SIDE[lose]}'s ${others.join(", ")} will be replaced or removed.`;
+  const dir = keep === "first" ? "to_second" : "to_first";
+  review.suggested[i] = dir;
+  review.notes[i] = why;
+  review.rule[i] = "joined-keywords";
+  if (!review.touched[i]) review.choice[i] = dir;
+  return true;
 }
 
 /** Both copies' keywords when each has some the other lacks and the image is the same; else null. */
@@ -741,7 +784,11 @@ function keywordClash(c, m) {
   if (r.identical || r.same_image !== true) return null;
   const a = r.first.keywords, b = r.second.keywords;
   if (!a.some((k) => !b.includes(k)) || !b.some((k) => !a.includes(k))) return null;
-  return { first: a, second: b, both: [...a, ...b.filter((k) => !a.includes(k))] };
+  return {
+    first: a, second: b, both: [...a, ...b.filter((k) => !a.includes(k))],
+    // The keywords that differ: what makes two photos' discrepancies the same.
+    onlyFirst: a.filter((k) => !b.includes(k)), onlySecond: b.filter((k) => !a.includes(k))
+  };
 }
 
 /**
@@ -758,11 +805,12 @@ function applyKeywordClashRule(review, i, m) {
 const keywordSetKey = (ws) => JSON.stringify([...ws].sort());
 
 /**
- * The same discrepancy, whichever folder has which keywords: Diane vs Disey
- * matches Disey vs Diane, but not Diane vs Disey, Bob.
+ * The same discrepancy, whichever folder has which keywords. Only the keywords
+ * that differ count: Disey vs Diane matches whatever else both copies share,
+ * and Diane vs Disey too, but not Disey vs Diane + Bob.
  */
 function clashSignature(k) {
-  return [keywordSetKey(k.first), keywordSetKey(k.second)].sort().join("|");
+  return [keywordSetKey(k.onlyFirst), keywordSetKey(k.onlySecond)].sort().join("|");
 }
 
 /** Sets row i's keyword option and the choice that goes with it. */
@@ -788,7 +836,7 @@ function followKeywordDecision(review, i) {
   const d = k && review.kwDecisions.get(clashSignature(k));
   if (!d) return false;
   // A decision is "both" or the set of keywords kept, so it maps onto either folder.
-  setKeywordPick(review, i, d.keep === "both" ? "both" : keywordSetKey(k.first) === d.keep ? "first" : "second");
+  setKeywordPick(review, i, d.keep === "both" ? "both" : keywordSetKey(k.onlyFirst) === d.keep ? "first" : "second");
   review.kwFrom[i] = d.from;
   return true;
 }
@@ -846,9 +894,7 @@ function applyAddedKeywordsRule(review, i, m) {
   else return;
   const dir = keep === "first" ? "to_second" : "to_first";
   const quoted = added.map((k) => `"${k}"`).join(", ");
-  const others = [...new Set(r.differences
-    .filter((d) => d.tag !== "dc:subject" && d[lose] != null)
-    .map((d) => FIELD_NAMES[d.tag] || d.tag))];
+  const others = replacedFields(r, lose);
   let why = `Suggested: keep the ${SIDE[keep]}'s copy. The image is identical and it adds the ` +
     `${added.length === 1 ? "keyword" : "keywords"} ${quoted}.`;
   if (others.length) why += ` The ${SIDE[lose]}'s ${others.join(", ")} will be replaced or removed.`;
@@ -1231,7 +1277,8 @@ document.addEventListener("click", async (e) => {
       delete review.kwFrom[i];
       // Every other photo with the same discrepancy follows this choice.
       const sig = clashSignature(k);
-      review.kwDecisions.set(sig, { keep: pick === "both" ? "both" : keywordSetKey(k[pick]), from: review.changes[i].path });
+      const kept = pick === "first" ? k.onlyFirst : k.onlySecond;
+      review.kwDecisions.set(sig, { keep: pick === "both" ? "both" : keywordSetKey(kept), from: review.changes[i].path });
       const changed = [i];
       review.changes.forEach((c, j) => {
         if (j === i) return;
